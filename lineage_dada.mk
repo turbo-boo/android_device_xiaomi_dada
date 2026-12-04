@@ -8,6 +8,9 @@
 # inherit-product so that common_mobile_full.mk skips Aperture.
 PRODUCT_NO_CAMERA := true
 
+# GApps are built inline; must be set before the Lineage config is inherited.
+WITH_GMS := true
+
 # Inherit from products
 $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)
 $(call inherit-product, $(SRC_TARGET_DIR)/product/full_base_telephony.mk)
@@ -36,3 +39,5 @@ PRODUCT_GMS_CLIENTID_BASE := android-xiaomi
 
 # MindTheGapps
 $(call inherit-product, vendor/gapps/arm64/arm64-vendor.mk)
+# NikGapps packages on top of MindTheGapps (vendor/nikgapps/extract.py)
+$(call inherit-product-if-exists, vendor/nikgapps/nikgapps-vendor.mk)
