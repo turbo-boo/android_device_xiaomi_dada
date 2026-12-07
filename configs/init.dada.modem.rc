@@ -1,0 +1,3 @@
+# Use the China RF firmware after fstab mounts the slot and before pm-service starts.
+on post-fs && property:ro.boot.hwc=CN
+    mount vfat loop@/vendor/firmware/modemfirmware-cn.img /vendor/modem_firmware ro shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0
