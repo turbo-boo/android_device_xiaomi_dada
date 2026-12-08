@@ -19,12 +19,16 @@ package org.lineageos.settings.charge;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.UserHandle;
 import android.provider.Settings;
 import android.util.Log;
 
 public class BypassChargeBootReceiver extends BroadcastReceiver {
 
     private static final String TAG = "BypassChargeBootReceiver";
+
+    private static boolean sDisconnectReceiverRegistered;
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -40,6 +44,26 @@ public class BypassChargeBootReceiver extends BroadcastReceiver {
                 ChargeUtils chargeUtils = new ChargeUtils(context);
                 chargeUtils.enableBypassCharge(false);
             }
+
+            if (UserHandle.myUserId() == UserHandle.USER_SYSTEM) {
+                registerDisconnectReceiver(context.getApplicationContext());
+            }
         }
+    }
+
+    // Drop the bypass vote on unplug so it cannot block the next charge
+    private static synchronized void registerDisconnectReceiver(Context context) {
+        if (sDisconnectReceiverRegistered) {
+            return;
+        }
+        context.registerReceiver(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (!new ChargeUtils(context).enableBypassCharge(false).isSuccess()) {
+                    Log.e(TAG, "Failed to clear bypass charging after unplug");
+                }
+            }
+        }, new IntentFilter(Intent.ACTION_POWER_DISCONNECTED), Context.RECEIVER_NOT_EXPORTED);
+        sDisconnectReceiverRegistered = true;
     }
 }
