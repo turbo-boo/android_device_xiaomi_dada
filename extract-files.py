@@ -54,7 +54,7 @@ CAMERA_STOCK_LIBRARIES = (
     'libutils.so',
 )
 
-# OS3.0.6.0 camera blobs load allocator AIDL V1 at runtime alongside V2.
+# The stock camera stack loads allocator AIDL V1 at runtime alongside V2.
 # Keep the stock V1 library as a copy rule, but omit it from Soong's link
 # graph because Soong rejects two versions of one AIDL interface in a module.
 lib_fixups: lib_fixups_user_type = {

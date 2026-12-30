@@ -1,4 +1,4 @@
-## Proprietary files for Xiaomi dada
+## Proprietary files for Xiaomi dada (OS3.0.301.0.WOCMIXM)
 
 
 # ACDB
@@ -2293,7 +2293,7 @@ mi_ext/product/app/IFAAService/IFAAService.apk:product/app/IFAAServiceStock/IFAA
 
 # eSIM
 mi_ext/product/etc/default-permissions/EuiccGoogle-default-permissions-google.xml:product/etc/default-permissions/EuiccGoogle-default-permissions-google.xml
-mi_ext/product/priv-app/EuiccGoogle_arm64/EuiccGoogle_arm64.apk:product/priv-app/EuiccGoogle_arm64/EuiccGoogle_arm64.apk;PRESIGNED
+mi_ext/product/priv-app/EuiccGoogle/EuiccGoogle.apk:product/priv-app/EuiccGoogle_arm64/EuiccGoogle_arm64.apk;PRESIGNED
 
 # RIL
 odm/etc/me_config.xml
