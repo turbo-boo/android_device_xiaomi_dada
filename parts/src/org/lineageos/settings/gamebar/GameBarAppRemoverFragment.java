@@ -72,7 +72,8 @@ public class GameBarAppRemoverFragment extends Fragment {
             @Override
             public void onAppRemove(ApplicationInfo appInfo) {
                 removeAppFromAutoList(appInfo.packageName);
-                Toast.makeText(getContext(), appInfo.loadLabel(packageManager) + " removed.", Toast.LENGTH_SHORT).show();
+                Toast.makeText(requireContext(), getString(R.string.game_bar_app_removed,
+                        appInfo.loadLabel(packageManager)), Toast.LENGTH_SHORT).show();
                 autoAppsList.remove(appInfo);
                 adapter.notifyDataSetChanged();
             }

@@ -149,6 +149,8 @@
     <string name="game_bar_app_selector_summary">Add apps that should auto-enable GameBar</string>
     <string name="game_bar_app_remover_title">Remove Selected Apps</string>
     <string name="game_bar_app_remover_summary">Remove apps from the auto-enable list</string>
+    <string name="game_bar_app_added">%1$s added.</string>
+    <string name="game_bar_app_removed">%1$s removed.</string>
 
     <!-- Update Interval -->
     <string name="game_bar_update_interval_500ms">Every 500ms</string>
