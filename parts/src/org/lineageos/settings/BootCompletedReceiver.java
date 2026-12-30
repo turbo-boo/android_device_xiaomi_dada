@@ -22,6 +22,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.UserManager;
+import android.provider.DeviceConfig;
 import android.util.Log;
 import androidx.preference.PreferenceManager;
 
@@ -84,5 +85,16 @@ public class BootCompletedReceiver extends BroadcastReceiver {
 
         // Display saturation
         SaturationUtils.restoreSaved(context);
+
+        setCaptionDuration("Captions__visibility_playing_duration_millis", "10000");
+        setCaptionDuration("Captions__visibility_stopped_duration_millis", "5000");
+    }
+
+    private static void setCaptionDuration(String key, String millis) {
+        String namespace = "device_personalization_services";
+        if (DeviceConfig.getProperty("device_config_overrides", namespace + ":" + key) == null
+                && !DeviceConfig.setLocalOverride(namespace, key, millis)) {
+            Log.w(TAG, "Could not set " + key);
+        }
     }
 }
