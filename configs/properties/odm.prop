@@ -11,6 +11,8 @@ vendor.display.ltpo_fps=120
 ro.vendor.touchfeature.type=247
 
 # Graphics
+# Avoid 120 Hz multiples for low-rate content unless another layer needs them.
+debug.sf.frame_rate_multiple_threshold=120
 vendor.display.enable_spr=1
 
 # Fingerprint
