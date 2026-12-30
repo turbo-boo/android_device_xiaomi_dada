@@ -16,6 +16,7 @@
 
 package org.lineageos.settings.refreshrate;
 
+import android.app.ActivityManager;
 import android.app.ActivityTaskManager;
 import android.app.ActivityTaskManager.RootTaskInfo;
 import android.app.IActivityTaskManager;
@@ -25,8 +26,14 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.Configuration;
+import android.database.ContentObserver;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
 import android.os.RemoteException;
+import android.os.UserHandle;
 import android.util.Log;
 
 public class RefreshService extends Service {
@@ -34,6 +41,7 @@ public class RefreshService extends Service {
     private static final String TAG = "RefreshService";
     private static final boolean DEBUG = true;
 
+    private boolean mScreenOn;
     private String mPreviousApp;
     private RefreshUtils mRefreshUtils;
     private IActivityTaskManager mActivityTaskManager;
@@ -41,11 +49,23 @@ public class RefreshService extends Service {
     private final BroadcastReceiver mIntentReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
-                updateForegroundApp(true);
-            } else {
-                mPreviousApp = null;
+            switch (intent.getAction()) {
+                case Intent.ACTION_SCREEN_ON -> mScreenOn = true;
+                case Intent.ACTION_SCREEN_OFF -> {
+                    mScreenOn = false;
+                    mPreviousApp = null;
+                }
             }
+            // Also re-evaluates after a user switch
+            updateForegroundApp(true);
+        }
+    };
+
+    private final ContentObserver mRateObserver =
+            new ContentObserver(new Handler(Looper.getMainLooper())) {
+        @Override
+        public void onChange(boolean selfChange) {
+            mRefreshUtils.onRatesChanged();
         }
     };
 
@@ -53,6 +73,7 @@ public class RefreshService extends Service {
     public void onCreate() {
         if (DEBUG) Log.d(TAG, "Creating service");
         mRefreshUtils = new RefreshUtils(this);
+        mRefreshUtils.registerRateObserver(mRateObserver);
         try {
             mActivityTaskManager = ActivityTaskManager.getService();
             mActivityTaskManager.registerTaskStackListener(mTaskListener);
@@ -66,8 +87,24 @@ public class RefreshService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (DEBUG) Log.d(TAG, "Starting service");
+        if (!mRefreshUtils.shouldMonitor()) {
+            mScreenOn = false;
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        mScreenOn = getSystemService(PowerManager.class).isInteractive();
         updateForegroundApp(true);
         return START_STICKY;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        if (!isForegroundUser()) {
+            release();
+        } else if (mScreenOn) {
+            mRefreshUtils.onConfigurationChanged(config);
+        }
     }
 
     @Override
@@ -79,11 +116,27 @@ public class RefreshService extends Service {
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_USER_BACKGROUND);
+        filter.addAction(Intent.ACTION_USER_FOREGROUND);
         this.registerReceiver(mIntentReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
     }
 
+    // Work profiles keep their parent current, so the parent's settings apply to them
+    private boolean isForegroundUser() {
+        return ActivityManager.getCurrentUser() == UserHandle.myUserId();
+    }
+
+    private void release() {
+        mPreviousApp = null;
+        mRefreshUtils.release();
+    }
+
     private void updateForegroundApp(boolean force) {
-        if (mActivityTaskManager == null) {
+        if (!isForegroundUser()) {
+            release();
+            return;
+        }
+        if (!mScreenOn || mActivityTaskManager == null) {
             return;
         }
 
@@ -98,7 +151,7 @@ public class RefreshService extends Service {
                 mRefreshUtils.setRefreshRate(foregroundApp);
                 mPreviousApp = foregroundApp;
             }
-        } catch (Exception e) {
+        } catch (RemoteException | SecurityException e) {
             Log.e(TAG, "Failed to update refresh rate", e);
         }
     }
@@ -106,7 +159,7 @@ public class RefreshService extends Service {
     private final TaskStackListener mTaskListener = new TaskStackListener() {
         @Override
         public void onTaskStackChanged() {
-            updateForegroundApp(false);
+            getMainExecutor().execute(() -> updateForegroundApp(false));
         }
     };
 
@@ -120,7 +173,8 @@ public class RefreshService extends Service {
             }
         }
         unregisterReceiver(mIntentReceiver);
-        mRefreshUtils.shutdown();
+        getContentResolver().unregisterContentObserver(mRateObserver);
+        mScreenOn = false;
         super.onDestroy();
     }
 }

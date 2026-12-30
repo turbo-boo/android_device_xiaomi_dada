@@ -43,12 +43,13 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import com.android.settingslib.applications.ApplicationsState;
 
 import org.lineageos.settings.R;
+import org.lineageos.settings.utils.AppListAnchor;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 
 public class RefreshSettingsFragment extends PreferenceFragment
     implements ApplicationsState.Callbacks {
@@ -57,11 +58,11 @@ public class RefreshSettingsFragment extends PreferenceFragment
     private ApplicationsState mApplicationsState;
     private ApplicationsState.Session mSession;
     private ActivityFilter mActivityFilter;
-    private Map<String, ApplicationsState.AppEntry> mEntryMap =
-            new HashMap<String, ApplicationsState.AppEntry>();
 
     private RefreshUtils mRefreshUtils;
     private RecyclerView mAppsRecyclerView;
+    private AppListAnchor mAnchor;
+    private boolean mEntriesLoaded;
 
     @Override
     public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
@@ -73,10 +74,10 @@ public class RefreshSettingsFragment extends PreferenceFragment
 
         mApplicationsState = ApplicationsState.getInstance(getActivity().getApplication());
         mSession = mApplicationsState.newSession(this);
-        mSession.onResume();
         mActivityFilter = new ActivityFilter(getActivity().getPackageManager());
 
-        mAllPackagesAdapter = new AllPackagesAdapter(getActivity());
+        mAllPackagesAdapter = new AllPackagesAdapter();
+        mAnchor = new AppListAnchor(savedInstanceState);
 
         mRefreshUtils = new RefreshUtils(getActivity());
     }
@@ -94,6 +95,12 @@ public class RefreshSettingsFragment extends PreferenceFragment
         mAppsRecyclerView = view.findViewById(R.id.refresh_rv_view);
         mAppsRecyclerView.setLayoutManager(new LinearLayoutManager(getActivity()));
         mAppsRecyclerView.setAdapter(mAllPackagesAdapter);
+        mAppsRecyclerView.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView list, int newState) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) mAnchor.discard();
+            }
+        });
     }
 
 
@@ -101,14 +108,38 @@ public class RefreshSettingsFragment extends PreferenceFragment
     public void onResume() {
         super.onResume();
         getActivity().setTitle(getResources().getString(R.string.refresh_title));
+        mSession.onResume();
+        mActivityFilter.updateLauncherInfoList();
         rebuild();
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        mSession.onPause();
+        mEntriesLoaded = false;
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mAppsRecyclerView != null) {
+            mAnchor.capture(mAppsRecyclerView, mAllPackagesAdapter.mEntries);
+        }
+        mAnchor.save(outState);
+    }
+
+    @Override
+    public void onDestroyView() {
+        mAnchor.capture(mAppsRecyclerView, mAllPackagesAdapter.mEntries);
+        mAppsRecyclerView.setAdapter(null);
+        mAppsRecyclerView = null;
+        super.onDestroyView();
     }
 
     @Override
     public void onDestroy() {
         super.onDestroy();
-
-        mSession.onPause();
         mSession.onDestroy();
     }
 
@@ -120,14 +151,17 @@ public class RefreshSettingsFragment extends PreferenceFragment
 
     @Override
     public void onRebuildComplete(ArrayList<ApplicationsState.AppEntry> entries) {
-        if (entries != null) {
+        if (entries != null && isResumed() && (mEntriesLoaded || !mAnchor.isPending())) {
             handleAppEntries(entries);
-            mAllPackagesAdapter.notifyDataSetChanged();
+            if (mEntriesLoaded && mAppsRecyclerView != null) {
+                mAnchor.restore(mAppsRecyclerView, mAllPackagesAdapter.mEntries);
+            }
         }
     }
 
     @Override
     public void onLoadEntriesCompleted() {
+        mEntriesLoaded = true;
         rebuild();
     }
 
@@ -151,16 +185,24 @@ public class RefreshSettingsFragment extends PreferenceFragment
     public void onRunningStateChanged(boolean running) {
     }
 
-    private void handleAppEntries(List<ApplicationsState.AppEntry> entries) {
+    private void handleAppEntries(List<ApplicationsState.AppEntry> allEntries) {
+        // Profiles share the per-package setting, so list each package once
+        final Set<String> packages = new HashSet<>();
+        final List<ApplicationsState.AppEntry> entries = new ArrayList<>(allEntries.size());
+        for (ApplicationsState.AppEntry entry : allEntries) {
+            if (packages.add(entry.info.packageName)) {
+                entries.add(entry);
+            }
+        }
+
         final ArrayList<String> sections = new ArrayList<String>();
         final ArrayList<Integer> positions = new ArrayList<Integer>();
-        final PackageManager pm = getActivity().getPackageManager();
         String lastSectionIndex = null;
         int offset = 0;
 
         for (int i = 0; i < entries.size(); i++) {
             final ApplicationInfo info = entries.get(i).info;
-            final String label = (String) info.loadLabel(pm);
+            final String label = entries.get(i).label;
             final String sectionIndex;
 
             if (!info.enabled) {
@@ -182,10 +224,6 @@ public class RefreshSettingsFragment extends PreferenceFragment
         }
 
         mAllPackagesAdapter.setEntries(entries, sections, positions);
-        mEntryMap.clear();
-        for (ApplicationsState.AppEntry e : entries) {
-            mEntryMap.put(e.info.packageName, e);
-        }
     }
 
     private void rebuild() {
@@ -260,12 +298,10 @@ public class RefreshSettingsFragment extends PreferenceFragment
             if (convertView != null) {
                 view = (TextView) convertView;
             } else {
-                view = (TextView) inflater.inflate(android.R.layout.simple_spinner_dropdown_item,
-                        parent, false);
+                view = (TextView) inflater.inflate(R.layout.profile_spinner_item, parent, false);
             }
 
             view.setText(items[position]);
-            view.setTextSize(14f);
 
             return view;
         }
@@ -278,8 +314,8 @@ public class RefreshSettingsFragment extends PreferenceFragment
         private String[] mSections;
         private int[] mPositions;
 
-        public AllPackagesAdapter(Context context) {
-            mActivityFilter = new ActivityFilter(context.getPackageManager());
+        public AllPackagesAdapter() {
+            setStateRestorationPolicy(StateRestorationPolicy.PREVENT_WHEN_EMPTY);
         }
 
         @Override
@@ -291,24 +327,23 @@ public class RefreshSettingsFragment extends PreferenceFragment
         public long getItemId(int position) {
             return mEntries.get(position).id;
         }
-@NonNull
+        @NonNull
         @Override
-         public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-            return new ViewHolder(LayoutInflater.from(parent.getContext())
+        public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+            ViewHolder holder = new ViewHolder(LayoutInflater.from(parent.getContext())
                     .inflate(R.layout.refresh_list_item, parent, false));
+            holder.mode.setAdapter(new ModeAdapter(parent.getContext()));
+            holder.mode.setOnItemSelectedListener(this);
+            return holder;
         }
 
         @Override
         public void onBindViewHolder(ViewHolder holder, int position) {
-            Context context = holder.itemView.getContext();
-
             ApplicationsState.AppEntry entry = mEntries.get(position);
 
             if (entry == null) {
                 return;
             }
-            holder.mode.setAdapter(new ModeAdapter(context));
-            holder.mode.setOnItemSelectedListener(this);
             holder.title.setText(entry.label);
             holder.title.setOnClickListener(v -> holder.mode.performClick());
             mApplicationsState.ensureIcon(entry);
@@ -371,7 +406,7 @@ public class RefreshSettingsFragment extends PreferenceFragment
              * To get from that number to the expected value of 1 we need to negate
              * and subtract 2.
              */
-            return index >= 0 ? index : -index - 3;
+            return index >= 0 ? index : -index - 2;
         }
 
         @Override
@@ -383,12 +418,10 @@ public class RefreshSettingsFragment extends PreferenceFragment
     private class ActivityFilter implements ApplicationsState.AppFilter {
 
         private final PackageManager mPackageManager;
-        private final List<String> mLauncherResolveInfoList = new ArrayList<String>();
+        private final Set<String> mLauncherResolveInfoList = new HashSet<>();
 
         private ActivityFilter(PackageManager packageManager) {
             this.mPackageManager = packageManager;
-
-            updateLauncherInfoList();
         }
 
         public void updateLauncherInfoList() {
@@ -410,13 +443,9 @@ public class RefreshSettingsFragment extends PreferenceFragment
 
         @Override
         public boolean filterApp(ApplicationsState.AppEntry entry) {
-            boolean show = !mAllPackagesAdapter.mEntries.contains(entry.info.packageName);
-            if (show) {
-                synchronized (mLauncherResolveInfoList) {
-                    show = mLauncherResolveInfoList.contains(entry.info.packageName);
-                }
+            synchronized (mLauncherResolveInfoList) {
+                return mLauncherResolveInfoList.contains(entry.info.packageName);
             }
-            return show;
         }
     }
 }
