@@ -19,16 +19,20 @@ package org.lineageos.settings.thermal;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.os.UserHandle;
+import android.os.UserManager;
+import android.util.Log;
 import android.view.Display;
-import android.view.Surface;
 import android.view.WindowManager;
 
 import androidx.preference.PreferenceManager;
 
 import org.lineageos.settings.edgefilter.EdgeFilterUtils;
+import org.lineageos.settings.utils.AppProfiles;
 import org.lineageos.settings.utils.FileUtils;
 import org.lineageos.settings.utils.TouchFeatureUtils;
+
+import java.util.Set;
+import java.util.regex.Pattern;
 
 public final class ThermalUtils {
 
@@ -56,149 +60,198 @@ public final class ThermalUtils {
     private static final String THERMAL_GAMING = "thermal.gaming=";
     private static final String THERMAL_STREAMING = "thermal.streaming=";
 
-    private static final String THERMAL_SCONFIG = "/sys/class/thermal/thermal_message/sconfig";
+    // Indexed by STATE_*
+    private static final String[] THERMAL_STATES = {
+            THERMAL_STATE_DEFAULT, THERMAL_STATE_BENCHMARK, THERMAL_STATE_BROWSER,
+            THERMAL_STATE_CAMERA, THERMAL_STATE_DIALER, THERMAL_STATE_GAMING,
+            THERMAL_STATE_STREAMING
+    };
 
-    private boolean mTouchModeChanged;
+    private static final String THERMAL_SCONFIG = "/sys/class/thermal/thermal_message/sconfig";
+    // Persisted so a restarted service still restores the touch modes
+    private static final String TOUCH_MODE_CHANGED = "thermal_touch_mode_changed";
+    private static final String TOUCH_RESTORE_MASK = "thermal_touch_restore_mask";
+    // Per-app touch settings are stored under the package name
+    private static final Pattern TOUCH_SETTING = Pattern.compile("\\d+(,\\d+){3}");
+
+    // In write order: resetting the game mode also resets the modes after it
+    private static final int[] TOUCH_MODES = {
+            Constants.MODE_TOUCH_GAME_MODE, Constants.MODE_TOUCH_ACTIVE_MODE,
+            Constants.MODE_TOUCH_UP_THRESHOLD, Constants.MODE_TOUCH_TOLERANCE,
+            Constants.MODE_TOUCH_EDGE_FILTER, Constants.MODE_TOUCH_ROTATION
+    };
+    private static final int GAME_MODE_INDEX = 0;
+    private static final int EDGE_FILTER_INDEX = 4;
+    private static final int ROTATION_INDEX = 5;
+
+    private static final int ALL_TOUCH_MODES = (1 << TOUCH_MODES.length) - 1;
+    private int mRestoreTouch;
+    // Values of the touch profile in effect, by TOUCH_MODES index; null for the normal settings
+    private int[] mTouchValues;
+    // Bit per TOUCH_MODES index that the driver has not accepted yet
+    private int mPendingTouch;
+    private String mPendingThermal;
 
     private Context mContext;
     private Display mDisplay;
     private SharedPreferences mSharedPrefs;
+    private final AppProfiles mProfiles;
 
     protected ThermalUtils(Context context) {
         mContext = context;
         mSharedPrefs = PreferenceManager.getDefaultSharedPreferences(context);
+        mProfiles = createProfiles(mSharedPrefs);
+        mRestoreTouch = mSharedPrefs.getInt(TOUCH_RESTORE_MASK,
+                mSharedPrefs.getBoolean(TOUCH_MODE_CHANGED, false) ? ALL_TOUCH_MODES : 0);
 
         WindowManager mWindowManager = context.getSystemService(WindowManager.class);
         mDisplay = mWindowManager.getDefaultDisplay();
     }
 
+    private static AppProfiles createProfiles(SharedPreferences prefs) {
+        return new AppProfiles(prefs, THERMAL_CONTROL, THERMAL_BENCHMARK, THERMAL_BROWSER,
+                THERMAL_CAMERA, THERMAL_DIALER, THERMAL_GAMING, THERMAL_STREAMING);
+    }
+
     public static void startService(Context context) {
-        if (FileUtils.fileExists(THERMAL_SCONFIG)) {
-            context.startServiceAsUser(new Intent(context, ThermalService.class),
-                    UserHandle.CURRENT);
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        if (createProfiles(prefs).hasProfiles() || prefs.getBoolean(TOUCH_MODE_CHANGED, false)
+                || prefs.getInt(TOUCH_RESTORE_MASK, 0) != 0) {
+            launchService(context);
         }
     }
 
-    private void writeValue(String profiles) {
-        mSharedPrefs.edit().putString(THERMAL_CONTROL, profiles).apply();
+    private static void launchService(Context context) {
+        if (FileUtils.fileExists(THERMAL_SCONFIG)
+                && context.getSystemService(UserManager.class).isSystemUser()) {
+            context.startService(new Intent(context, ThermalService.class));
+        }
     }
 
-    private String getValue() {
-        String value = mSharedPrefs.getString(THERMAL_CONTROL, null);
+    /** Packages with a thermal profile or saved touch settings. */
+    public static Set<String> getConfiguredPackages(Context context) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        Set<String> packages = createProfiles(prefs).getPackages();
+        prefs.getAll().forEach((key, value) -> {
+            if (isTouchSetting(key, value)) packages.add(key);
+        });
+        return packages;
+    }
 
-        if (value != null) {
-             String[] modes = value.split(":");
-             if (modes.length < 6) value = null;
-         }
-
-        if (value == null || value.isEmpty()) {
-            value = THERMAL_BENCHMARK + ":" + THERMAL_BROWSER + ":" + THERMAL_CAMERA + ":" +
-                    THERMAL_DIALER + ":" + THERMAL_GAMING + ":" + THERMAL_STREAMING;
-            writeValue(value);
+    public static void removePackage(Context context, String packageName) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        if (isTouchSetting(packageName, prefs.getAll().get(packageName))) {
+            prefs.edit().remove(packageName).apply();
         }
-        return value;
+        AppProfiles profiles = createProfiles(prefs);
+        if (profiles.getState(packageName) != STATE_DEFAULT) {
+            profiles.setState(packageName, STATE_DEFAULT);
+            launchService(context);
+        }
+    }
+
+    private static boolean isTouchSetting(String key, Object value) {
+        return key.indexOf('.') > 0 && value instanceof String values
+                && TOUCH_SETTING.matcher(values).matches();
+    }
+
+    boolean hasProfiles() {
+        return mProfiles.hasProfiles();
     }
 
     protected void writePackage(String packageName, int mode) {
-        String value = getValue();
-        value = value.replace(packageName + ",", "");
-        String[] modes = value.split(":");
-        String finalString;
-
-        switch (mode) {
-            case STATE_BENCHMARK:
-                modes[0] = modes[0] + packageName + ",";
-                break;
-            case STATE_BROWSER:
-                modes[1] = modes[1] + packageName + ",";
-                break;
-            case STATE_CAMERA:
-                modes[2] = modes[2] + packageName + ",";
-                break;
-            case STATE_DIALER:
-                modes[3] = modes[3] + packageName + ",";
-                break;
-            case STATE_GAMING:
-                modes[4] = modes[4] + packageName + ",";
-                break;
-            case STATE_STREAMING:
-                modes[5] = modes[5] + packageName + ",";
-                break;
-        }
-
-        finalString = modes[0] + ":" + modes[1] + ":" + modes[2] + ":" + modes[3] + ":" +
-                modes[4] + ":" + modes[5];
-
-        writeValue(finalString);
+        mProfiles.setState(packageName, mode);
+        // The service applies the change, or stops itself if no profile is left
+        launchService(mContext);
     }
 
     protected int getStateForPackage(String packageName) {
-        String value = getValue();
-        String[] modes = value.split(":");
-        int state = STATE_DEFAULT;
-        if (modes[0].contains(packageName + ",")) {
-            state = STATE_BENCHMARK;
-        } else if (modes[1].contains(packageName + ",")) {
-            state = STATE_BROWSER;
-        } else if (modes[2].contains(packageName + ",")) {
-            state = STATE_CAMERA;
-        } else if (modes[3].contains(packageName + ",")) {
-            state = STATE_DIALER;
-        } else if (modes[4].contains(packageName + ",")) {
-            state = STATE_GAMING;
-        } else if (modes[5].contains(packageName + ",")) {
-            state = STATE_STREAMING;
-        }
-
-        return state;
+        return mProfiles.getState(packageName);
     }
 
-    protected void setDefaultThermalProfile() {
-        FileUtils.writeLine(THERMAL_SCONFIG, THERMAL_STATE_DEFAULT);
+    private boolean applyThermalState(String state) {
+        if (state.equals(FileUtils.readOneLine(THERMAL_SCONFIG))) {
+            return true;
+        }
+        return FileUtils.writeLine(THERMAL_SCONFIG, state)
+                && state.equals(FileUtils.readOneLine(THERMAL_SCONFIG));
     }
 
     protected void setThermalProfile(String packageName) {
-        String value = getValue();
-        String modes[];
-        String state = THERMAL_STATE_DEFAULT;
+        int state = getStateForPackage(packageName);
+        boolean touchProfile = state == STATE_BENCHMARK || state == STATE_GAMING;
+        request(THERMAL_STATES[state], touchProfile ? readTouchValues(packageName) : null);
+    }
 
-        if (value != null) {
-            modes = value.split(":");
+    protected void restoreDefaults() {
+        request(THERMAL_STATE_DEFAULT, null);
+    }
 
-            if (modes[0].contains(packageName + ",")) {
-                state = THERMAL_STATE_BENCHMARK;
-            } else if (modes[1].contains(packageName + ",")) {
-                state = THERMAL_STATE_BROWSER;
-            } else if (modes[2].contains(packageName + ",")) {
-                state = THERMAL_STATE_CAMERA;
-            } else if (modes[3].contains(packageName + ",")) {
-                state = THERMAL_STATE_DIALER;
-            } else if (modes[4].contains(packageName + ",")) {
-                state = THERMAL_STATE_GAMING;
-            } else if (modes[5].contains(packageName + ",")) {
-                state = THERMAL_STATE_STREAMING;
+    private void request(String thermalState, int[] touchValues) {
+        mPendingThermal = thermalState;
+        mTouchValues = touchValues;
+        mPendingTouch = touchValues == null ? mRestoreTouch : ALL_TOUCH_MODES;
+        applyPending();
+    }
+
+    protected boolean hasPending() {
+        return mPendingThermal != null || mPendingTouch != 0;
+    }
+
+    /** Writes only what is still pending, so a retry never resets accepted touch modes. */
+    protected void applyPending() {
+        if (mPendingThermal != null) {
+            if (applyThermalState(mPendingThermal)) {
+                mPendingThermal = null;
+            } else if (FileUtils.fileExists(THERMAL_SCONFIG)
+                    && !FileUtils.isFileWritable(THERMAL_SCONFIG)) {
+                Log.e("ThermalUtils", "Thermal profile write denied: " + mPendingThermal);
+                mPendingThermal = null;
             }
         }
-        FileUtils.writeLine(THERMAL_SCONFIG, state);
-
-        if (THERMAL_STATE_BENCHMARK.equals(state) || THERMAL_STATE_GAMING.equals(state)) {
-            updateTouchModes(packageName);
-        } else if (mTouchModeChanged) {
-            resetTouchModes();
+        int previous = mRestoreTouch;
+        for (int i = 0; i < TOUCH_MODES.length; i++) {
+            int bit = 1 << i;
+            if ((mPendingTouch & bit) == 0 || !writeTouchMode(i)) continue;
+            mPendingTouch &= ~bit;
+            if (mTouchValues != null) {
+                mRestoreTouch |= bit;
+            } else {
+                mRestoreTouch &= ~bit;
+                if (i == GAME_MODE_INDEX) {
+                    mRestoreTouch |= 1 << EDGE_FILTER_INDEX;
+                    mPendingTouch |= 1 << EDGE_FILTER_INDEX;
+                }
+            }
+        }
+        if (previous != mRestoreTouch) {
+            mSharedPrefs.edit().remove(TOUCH_MODE_CHANGED)
+                    .putInt(TOUCH_RESTORE_MASK, mRestoreTouch).apply();
         }
     }
 
-    private void updateTouchModes(String packageName) {
+    private boolean writeTouchMode(int index) {
+        int mode = TOUCH_MODES[index];
+        if (mTouchValues != null) {
+            // Surface.ROTATION_* match the driver's values; read it at the time of writing
+            return TouchFeatureUtils.setModeValue(mode,
+                    index == ROTATION_INDEX ? mDisplay.getRotation() : mTouchValues[index]);
+        }
+        return index == EDGE_FILTER_INDEX
+                ? EdgeFilterUtils.apply(mContext) : TouchFeatureUtils.resetMode(mode);
+    }
+
+    /** Returns null unless the app's touch settings are enabled. */
+    private int[] readTouchValues(String packageName) {
         String values = mSharedPrefs.getString(packageName, null);
-        resetTouchModes();
 
         if (values == null || values.isEmpty()) {
-            return;
+            return null;
         }
 
         String[] value = values.split(",");
         if (value.length <= Constants.TOUCH_RESISTANT) {
-            return;
+            return null;
         }
 
         final int gameMode;
@@ -211,63 +264,24 @@ public final class ThermalUtils {
             touchSensitivity = Integer.parseInt(value[Constants.TOUCH_SENSITIVITY]);
             touchResistant = Integer.parseInt(value[Constants.TOUCH_RESISTANT]);
         } catch (NumberFormatException e) {
-            return;
+            return null;
+        }
+        if (gameMode != 1) {
+            return null;
         }
         int touchActiveMode = (touchResponse != 0 && touchSensitivity != 0 && touchResistant != 0)
                 ? 1 : 0;
 
-        boolean changed = TouchFeatureUtils.setModeValue(
-                Constants.MODE_TOUCH_TOLERANCE, touchSensitivity);
-        changed |= TouchFeatureUtils.setModeValue(
-                Constants.MODE_TOUCH_UP_THRESHOLD, touchResponse);
-        changed |= TouchFeatureUtils.setModeValue(
-                Constants.MODE_TOUCH_EDGE_FILTER, touchResistant);
-        changed |= TouchFeatureUtils.setModeValue(Constants.MODE_TOUCH_GAME_MODE, gameMode);
-        changed |= TouchFeatureUtils.setModeValue(
-                Constants.MODE_TOUCH_ACTIVE_MODE, touchActiveMode);
-
-        mTouchModeChanged = changed;
-        if (changed) {
-            updateTouchRotation();
-        }
-    }
-
-    protected void resetTouchModes() {
-        if (!mTouchModeChanged) {
-            return;
-        }
-
-        TouchFeatureUtils.resetMode(Constants.MODE_TOUCH_GAME_MODE);
-        TouchFeatureUtils.resetMode(Constants.MODE_TOUCH_ACTIVE_MODE);
-        TouchFeatureUtils.resetMode(Constants.MODE_TOUCH_UP_THRESHOLD);
-        TouchFeatureUtils.resetMode(Constants.MODE_TOUCH_TOLERANCE);
-        EdgeFilterUtils.apply(mContext);
-        TouchFeatureUtils.resetMode(Constants.MODE_TOUCH_ROTATION);
-
-        mTouchModeChanged = false;
+        // Same order as TOUCH_MODES, the rotation is filled in when writing
+        return new int[] {
+                gameMode, touchActiveMode, touchResponse, touchSensitivity, touchResistant, 0
+        };
     }
 
     protected void updateTouchRotation() {
-        if (!mTouchModeChanged) {
-            return;
+        if (mTouchValues != null) {
+            mPendingTouch |= 1 << ROTATION_INDEX;
+            applyPending();
         }
-
-        int touchRotation = 0;
-        switch (mDisplay.getRotation()) {
-            case Surface.ROTATION_0:
-                touchRotation = 0;
-                break;
-            case Surface.ROTATION_90:
-                touchRotation = 1;
-                break;
-            case Surface.ROTATION_180:
-                touchRotation = 2;
-                break;
-            case Surface.ROTATION_270:
-                touchRotation = 3;
-                break;
-        }
-
-        TouchFeatureUtils.setModeValue(Constants.MODE_TOUCH_ROTATION, touchRotation);
     }
 }

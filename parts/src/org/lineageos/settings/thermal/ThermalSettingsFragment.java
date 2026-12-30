@@ -45,12 +45,13 @@ import com.android.settingslib.applications.ApplicationsState;
 import com.android.settingslib.widget.SettingsBasePreferenceFragment;
 
 import org.lineageos.settings.R;
+import org.lineageos.settings.utils.AppListAnchor;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 
 public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
         implements ApplicationsState.Callbacks {
@@ -59,10 +60,10 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
     private ApplicationsState mApplicationsState;
     private ApplicationsState.Session mSession;
     private ActivityFilter mActivityFilter;
-    private Map<String, ApplicationsState.AppEntry> mEntryMap =
-            new HashMap<String, ApplicationsState.AppEntry>();
 
     private RecyclerView mAppsRecyclerView;
+    private AppListAnchor mAnchor;
+    private boolean mEntriesLoaded;
 
     private ThermalUtils mThermalUtils;
 
@@ -76,10 +77,10 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
 
         mApplicationsState = ApplicationsState.getInstance(getActivity().getApplication());
         mSession = mApplicationsState.newSession(this);
-        mSession.onResume();
         mActivityFilter = new ActivityFilter(getActivity().getPackageManager());
 
-        mAllPackagesAdapter = new AllPackagesAdapter(getActivity());
+        mAllPackagesAdapter = new AllPackagesAdapter();
+        mAnchor = new AppListAnchor(savedInstanceState);
 
         mThermalUtils = new ThermalUtils(getActivity());
     }
@@ -97,6 +98,12 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
         mAppsRecyclerView = view.findViewById(R.id.thermal_rv_view);
         mAppsRecyclerView.setLayoutManager(new LinearLayoutManager(getActivity()));
         mAppsRecyclerView.setAdapter(mAllPackagesAdapter);
+        mAppsRecyclerView.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView list, int newState) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) mAnchor.discard();
+            }
+        });
     }
 
 
@@ -104,14 +111,38 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
     public void onResume() {
         super.onResume();
         getActivity().setTitle(getResources().getString(R.string.thermal_title));
+        mSession.onResume();
+        mActivityFilter.updateLauncherInfoList();
         rebuild();
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        mSession.onPause();
+        mEntriesLoaded = false;
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mAppsRecyclerView != null) {
+            mAnchor.capture(mAppsRecyclerView, mAllPackagesAdapter.mEntries);
+        }
+        mAnchor.save(outState);
+    }
+
+    @Override
+    public void onDestroyView() {
+        mAnchor.capture(mAppsRecyclerView, mAllPackagesAdapter.mEntries);
+        mAppsRecyclerView.setAdapter(null);
+        mAppsRecyclerView = null;
+        super.onDestroyView();
     }
 
     @Override
     public void onDestroy() {
         super.onDestroy();
-
-        mSession.onPause();
         mSession.onDestroy();
     }
 
@@ -123,14 +154,17 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
 
     @Override
     public void onRebuildComplete(ArrayList<ApplicationsState.AppEntry> entries) {
-        if (entries != null) {
+        if (entries != null && isResumed() && (mEntriesLoaded || !mAnchor.isPending())) {
             handleAppEntries(entries);
-            mAllPackagesAdapter.notifyDataSetChanged();
+            if (mEntriesLoaded && mAppsRecyclerView != null) {
+                mAnchor.restore(mAppsRecyclerView, mAllPackagesAdapter.mEntries);
+            }
         }
     }
 
     @Override
     public void onLoadEntriesCompleted() {
+        mEntriesLoaded = true;
         rebuild();
     }
 
@@ -168,16 +202,24 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
         super.setDivider(divider);
     }
 
-    private void handleAppEntries(List<ApplicationsState.AppEntry> entries) {
+    private void handleAppEntries(List<ApplicationsState.AppEntry> allEntries) {
+        // Profiles share the per-package setting, so list each package once
+        final Set<String> packages = new HashSet<>();
+        final List<ApplicationsState.AppEntry> entries = new ArrayList<>(allEntries.size());
+        for (ApplicationsState.AppEntry entry : allEntries) {
+            if (packages.add(entry.info.packageName)) {
+                entries.add(entry);
+            }
+        }
+
         final ArrayList<String> sections = new ArrayList<String>();
         final ArrayList<Integer> positions = new ArrayList<Integer>();
-        final PackageManager pm = getActivity().getPackageManager();
         String lastSectionIndex = null;
         int offset = 0;
 
         for (int i = 0; i < entries.size(); i++) {
             final ApplicationInfo info = entries.get(i).info;
-            final String label = (String) info.loadLabel(pm);
+            final String label = entries.get(i).label;
             final String sectionIndex;
 
             if (!info.enabled) {
@@ -199,10 +241,6 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
         }
 
         mAllPackagesAdapter.setEntries(entries, sections, positions);
-        mEntryMap.clear();
-        for (ApplicationsState.AppEntry e : entries) {
-            mEntryMap.put(e.info.packageName, e);
-        }
     }
 
     private void rebuild() {
@@ -288,12 +326,10 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
             if (convertView != null) {
                 view = (TextView) convertView;
             } else {
-                view = (TextView) inflater.inflate(android.R.layout.simple_spinner_dropdown_item,
-                        parent, false);
+                view = (TextView) inflater.inflate(R.layout.profile_spinner_item, parent, false);
             }
 
             view.setText(items[position]);
-            view.setTextSize(14f);
 
             return view;
         }
@@ -306,8 +342,8 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
         private String[] mSections;
         private int[] mPositions;
 
-        public AllPackagesAdapter(Context context) {
-            mActivityFilter = new ActivityFilter(context.getPackageManager());
+        public AllPackagesAdapter() {
+            setStateRestorationPolicy(StateRestorationPolicy.PREVENT_WHEN_EMPTY);
         }
 
         @Override
@@ -354,6 +390,8 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
                 }
             });
 
+            holder.touchIcon.setContentDescription(getString(R.string.touch_settings_for_app,
+                    TextUtils.isEmpty(entry.label) ? entry.info.packageName : entry.label));
             holder.title.setText(entry.label);
             holder.title.setOnClickListener(v -> holder.mode.performClick());
             mApplicationsState.ensureIcon(entry);
@@ -361,15 +399,10 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
             int packageState = mThermalUtils.getStateForPackage(entry.info.packageName);
             holder.mode.setSelection(packageState, false);
             holder.mode.setTag(entry);
-            int stateIconDawable = getStateDrawable(mThermalUtils.getStateForPackage(
-                    entry.info.packageName));
-            if (stateIconDawable == R.drawable.ic_thermal_gaming ||
-                    stateIconDawable == R.drawable.ic_thermal_benchmark) {
-                holder.touchIcon.setVisibility(View.VISIBLE);
-            } else {
-                holder.touchIcon.setVisibility(View.GONE);
-            }
-            holder.stateIcon.setImageResource(stateIconDawable);
+            boolean hasTouch = packageState == ThermalUtils.STATE_GAMING
+                    || packageState == ThermalUtils.STATE_BENCHMARK;
+            holder.touchIcon.setVisibility(hasTouch ? View.VISIBLE : View.GONE);
+            holder.stateIcon.setImageResource(getStateDrawable(packageState));
         }
 
         private void setEntries(List<ApplicationsState.AppEntry> entries,
@@ -435,12 +468,10 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
     private class ActivityFilter implements ApplicationsState.AppFilter {
 
         private final PackageManager mPackageManager;
-        private final List<String> mLauncherResolveInfoList = new ArrayList<String>();
+        private final Set<String> mLauncherResolveInfoList = new HashSet<>();
 
         private ActivityFilter(PackageManager packageManager) {
             this.mPackageManager = packageManager;
-
-            updateLauncherInfoList();
         }
 
         public void updateLauncherInfoList() {
@@ -462,13 +493,9 @@ public class ThermalSettingsFragment extends SettingsBasePreferenceFragment
 
         @Override
         public boolean filterApp(ApplicationsState.AppEntry entry) {
-            boolean show = !mAllPackagesAdapter.mEntries.contains(entry.info.packageName);
-            if (show) {
-                synchronized (mLauncherResolveInfoList) {
-                    show = mLauncherResolveInfoList.contains(entry.info.packageName);
-                }
+            synchronized (mLauncherResolveInfoList) {
+                return mLauncherResolveInfoList.contains(entry.info.packageName);
             }
-            return show;
         }
     }
 }

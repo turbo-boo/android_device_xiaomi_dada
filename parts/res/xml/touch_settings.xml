@@ -16,13 +16,20 @@
 -->
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <Preference
+        android:key="touch_app_name"
+        android:persistent="false"
+        android:selectable="false" />
+
     <com.android.settingslib.widget.MainSwitchPreference
         android:defaultValue="false"
         android:key="touch_game_mode"
+        android:persistent="false"
         android:title="@string/touch_game_mode_title" />
 
     <org.lineageos.settings.widget.SeekBarPreference
         android:key="touch_response"
+        android:persistent="false"
         android:title="@string/touch_response_title"
         android:summary="@string/touch_response_summary"
         android:layout="@layout/preference_slider"
@@ -31,6 +38,7 @@
 
     <org.lineageos.settings.widget.SeekBarPreference
         android:key="touch_sensitivity"
+        android:persistent="false"
         android:title="@string/touch_sensitivity_title"
         android:summary="@string/touch_sensitivity_summary"
         android:layout="@layout/preference_slider"
@@ -39,6 +47,7 @@
 
     <org.lineageos.settings.widget.SeekBarPreference
         android:key="touch_resistant"
+        android:persistent="false"
         android:title="@string/touch_resistant_title"
         android:summary="@string/touch_resistant_summary"
         android:layout="@layout/preference_slider"

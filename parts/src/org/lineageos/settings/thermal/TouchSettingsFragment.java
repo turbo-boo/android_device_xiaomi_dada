@@ -17,8 +17,7 @@ package org.lineageos.settings.thermal;
 
 import android.content.SharedPreferences;
 import android.os.Bundle;
-
-import android.view.MenuItem;
+import android.text.TextUtils;
 
 import androidx.preference.Preference;
 import androidx.preference.PreferenceManager;
@@ -30,8 +29,7 @@ import org.lineageos.settings.R;
 import org.lineageos.settings.widget.SeekBarPreference;
 
 public class TouchSettingsFragment extends SettingsBasePreferenceFragment
-        implements SharedPreferences.OnSharedPreferenceChangeListener,
-        Preference.OnPreferenceChangeListener {
+        implements Preference.OnPreferenceChangeListener {
 
     private SharedPreferences mSharedPrefs;
     private SeekBarPreference mTouchSensitivity;
@@ -54,60 +52,35 @@ public class TouchSettingsFragment extends SettingsBasePreferenceFragment
         }
 
         getActivity().setTitle(getResources().getString(R.string.touch_control_title));
+        // The summary wraps long app names, unlike the title
+        findPreference("touch_app_name").setSummary(getString(R.string.touch_settings_for_app,
+                TextUtils.isEmpty(appName) ? packageName : appName));
 
         mGameMode = (MainSwitchPreference) findPreference(Constants.PREF_TOUCH_GAME_MODE);
-        if (mGameMode != null) {
-            mGameMode.setOnPreferenceChangeListener(this);
-        }
-
         mTouchResistant = (SeekBarPreference) findPreference(Constants.PREF_TOUCH_RESISTANT);
         mTouchResponse = (SeekBarPreference) findPreference(Constants.PREF_TOUCH_RESPONSE);
         mTouchSensitivity = (SeekBarPreference) findPreference(Constants.PREF_TOUCH_SENSITIVITY);
         updateDefaults();
-    }
-
-    @Override
-    public void onResume() {
-        super.onResume();
-        mSharedPrefs.registerOnSharedPreferenceChangeListener(this);
-    }
-
-    @Override
-    public void onPause() {
-        super.onPause();
-        mSharedPrefs.unregisterOnSharedPreferenceChangeListener(this);
-    }
-
-    @Override
-    public boolean onOptionsItemSelected(MenuItem item) {
-        if (item.getItemId() == android.R.id.home) {
-            getActivity().onBackPressed();
-            return true;
-        }
-        return false;
-    }
-
-    @Override
-    public void onSharedPreferenceChanged(SharedPreferences sharedPrefs, String key) {
-        if (Constants.PREF_TOUCH_GAME_MODE.equals(key)) {
-            updateTouchModes(sharedPrefs.getBoolean(key, false) ? 1 : 0,
-                    Constants.TOUCH_GAME_MODE);
-        } else if (Constants.PREF_TOUCH_RESPONSE.equals(key)) {
-            updateTouchModes(sharedPrefs.getInt(key, 0), Constants.TOUCH_RESPONSE);
-        } else if (Constants.PREF_TOUCH_SENSITIVITY.equals(key)) {
-            updateTouchModes(sharedPrefs.getInt(key, 0), Constants.TOUCH_SENSITIVITY);
-        } else if (Constants.PREF_TOUCH_RESISTANT.equals(key)) {
-            updateTouchModes(sharedPrefs.getInt(key, 0), Constants.TOUCH_RESISTANT);
-        }
+        mGameMode.setOnPreferenceChangeListener(this);
+        mTouchResponse.setOnPreferenceChangeListener(this);
+        mTouchSensitivity.setOnPreferenceChangeListener(this);
+        mTouchResistant.setOnPreferenceChangeListener(this);
     }
 
     @Override
     public boolean onPreferenceChange(Preference preference, Object newValue) {
-        if (Constants.PREF_TOUCH_GAME_MODE.equals(preference.getKey())) {
+        if (preference == mGameMode) {
             boolean isChecked = (Boolean) newValue;
             mTouchSensitivity.setEnabled(isChecked);
             mTouchResponse.setEnabled(isChecked);
             mTouchResistant.setEnabled(isChecked);
+            updateTouchModes(isChecked ? 1 : 0, Constants.TOUCH_GAME_MODE);
+        } else if (preference == mTouchResponse) {
+            updateTouchModes((Integer) newValue, Constants.TOUCH_RESPONSE);
+        } else if (preference == mTouchSensitivity) {
+            updateTouchModes((Integer) newValue, Constants.TOUCH_SENSITIVITY);
+        } else if (preference == mTouchResistant) {
+            updateTouchModes((Integer) newValue, Constants.TOUCH_RESISTANT);
         }
         return true;
     }
@@ -135,7 +108,6 @@ public class TouchSettingsFragment extends SettingsBasePreferenceFragment
         if (values == null || values.isEmpty()) {
             values = "0,0,0,0";
         }
-        writeTouchValues(values);
         return values;
     }
 
@@ -145,5 +117,6 @@ public class TouchSettingsFragment extends SettingsBasePreferenceFragment
         String finalValues = values[Constants.TOUCH_GAME_MODE] + "," + values[Constants.TOUCH_RESPONSE] + ","
                 + values[Constants.TOUCH_SENSITIVITY] + "," + values[Constants.TOUCH_RESISTANT];
         writeTouchValues(finalValues);
+        ThermalUtils.startService(requireContext());
     }
 }
