@@ -193,12 +193,18 @@
     <string name="charge_bypass_warning">ВНИМАНИЕ: Обходная зарядка может привести к перегреву устройства или повреждению аккумулятора. Используйте с осторожностью.</string>
     <string name="charge_bypass_unavailable">Обходная зарядка не поддерживается на этом устройстве</string>
     <string name="charge_bypass_safety_failed">Не удалось включить обходную зарядку: %s</string>
+    <string name="charge_bypass_disable_failed">Не удалось отключить обходную зарядку: %s</string>
+    <string name="charge_bypass_write_failed">Не удалось изменить режим зарядки</string>
+    <string name="charge_bypass_unconfirmed">Не удалось проверить запрос на обходную зарядку</string>
+    <string name="charge_bypass_clear">Отключить обходную зарядку</string>
+    <string name="charge_bypass_changed">Источник питания изменился</string>
+    <string name="charge_dev_options_required">Сначала включите режим разработчика</string>
+    <string name="charge_owner_only">Только владелец устройства может изменить эту настройку</string>
+    <string name="charge_battery_unknown">Не удалось определить температуру или уровень заряда батареи</string>
 
-    <string name="charge_safety_not_supported">Обходная зарядка не поддерживается на этом устройстве</string>
-    <string name="charge_safety_no_charger">Сетевое зарядное устройство не подключено</string>
+    <string name="charge_safety_no_charger">Источник питания не подключён</string>
     <string name="charge_safety_temp_high">Температура батареи слишком высокая (%1$.1f°C)</string>
     <string name="charge_safety_low_level">Низкий уровень заряда батареи (%1$d%%)</string>
-    <string name="charge_safety_ok">Все проверки безопасности пройдены</string>
 
     <!-- Saturation -->
     <string name="saturation_title">Насыщенность экрана</string>

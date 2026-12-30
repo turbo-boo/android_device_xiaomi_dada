@@ -4,5 +4,9 @@
         android:key="bypass_charge"
         android:title="@string/charge_bypass_title"
         android:summary="@string/charge_bypass_summary"
-        android:defaultValue="false" />
+        android:persistent="false" />
+    <Preference
+        android:key="clear_bypass_charge"
+        android:title="@string/charge_bypass_clear"
+        android:summary="@string/charge_bypass_unconfirmed" />
 </PreferenceScreen>

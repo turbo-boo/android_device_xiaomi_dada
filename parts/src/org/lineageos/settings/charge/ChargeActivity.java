@@ -17,7 +17,6 @@
 package org.lineageos.settings.charge;
 
 import android.database.ContentObserver;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -33,13 +32,7 @@ public class ChargeActivity extends CollapsingToolbarBaseActivity {
             new ContentObserver(new Handler(Looper.getMainLooper())) {
         @Override
         public void onChange(boolean selfChange) {
-            if (Settings.Global.getInt(
-                    getContentResolver(),
-                    Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 0) {
-                ChargeUtils chargeUtils = new ChargeUtils(ChargeActivity.this);
-                chargeUtils.enableBypassCharge(false);
-                finish();
-            }
+            if (!ChargeUtils.developerOptionsEnabled(ChargeActivity.this)) finish();
         }
     };
 
@@ -47,24 +40,18 @@ public class ChargeActivity extends CollapsingToolbarBaseActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        if (Settings.Global.getInt(
-                getContentResolver(),
-                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 0) {
+        getContentResolver().registerContentObserver(
+                Settings.Global.getUriFor(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED),
+                false, mDevObserver);
+        if (!ChargeUtils.developerOptionsEnabled(this)) {
             finish();
             return;
         }
-
-        getSupportFragmentManager().beginTransaction().replace(
-                com.android.settingslib.collapsingtoolbar.R.id.content_frame,
-                new ChargeSettingsFragment(),
-                TAG_BYPASS_CHARGE
-        ).commit();
-
-        getContentResolver().registerContentObserver(
-                Settings.Global.getUriFor(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED),
-                false,
-                mDevObserver
-        );
+        if (savedInstanceState == null) {
+            getSupportFragmentManager().beginTransaction().replace(
+                    com.android.settingslib.collapsingtoolbar.R.id.content_frame,
+                    new ChargeSettingsFragment(), TAG_BYPASS_CHARGE).commit();
+        }
     }
 
     @Override

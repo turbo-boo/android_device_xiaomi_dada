@@ -16,209 +16,239 @@
 
 package org.lineageos.settings.charge;
 
+import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.SharedPreferences;
+import android.database.ContentObserver;
 import android.os.BatteryManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.UserHandle;
+import android.provider.Settings;
+import android.util.ArraySet;
 import android.util.Log;
+import android.widget.Toast;
+
 import androidx.preference.PreferenceManager;
 
 import org.lineageos.settings.R;
 import org.lineageos.settings.utils.FileUtils;
 
-public class ChargeUtils {
+import java.io.BufferedReader;
+import java.io.FileReader;
+import java.io.IOException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 
+public final class ChargeUtils {
     private static final String TAG = "ChargeUtils";
-
-    public static final String BYPASS_CHARGE_NODE =
-            "/sys/class/xm_power/charger/charge_interface/charge_enable";
-    private static final String BYPASS_CLIENT = "parts_bypass";
-    private static final String BUCK_CHARGER = "buck";
-    private static final String BYPASS_ENABLED_VALUE =
-            BYPASS_CLIENT + " " + BUCK_CHARGER + " 0";
-    private static final String BYPASS_DISABLED_VALUE =
-            BYPASS_CLIENT + " " + BUCK_CHARGER + " 1";
-    private static final String BYPASS_ENABLED_STATUS =
-            BUCK_CHARGER + " eff_client:" + BYPASS_CLIENT + " 0";
+    private static final String INTERFACE = "/sys/class/xm_power/charger/charge_interface/";
+    private static final String CONTROL = INTERFACE + "charge_enable";
+    private static final String VOTE = INTERFACE + "parts_bypass";
     private static final String BATTERY_TEMP_NODE = "/sys/class/power_supply/battery/temp";
     private static final String BATTERY_CAPACITY_NODE = "/sys/class/power_supply/battery/capacity";
-
     private static final int MAX_BATTERY_TEMP = 450;
     private static final int MIN_BATTERY_CAPACITY = 20;
+    static final String PREF_BYPASS_CHARGE = "bypass_charge";
 
-    private static final String PREF_BYPASS_CHARGE = "bypass_charge";
+    static final class Vote {
+        static final Vote UNKNOWN = new Vote(false, -1);
+        static final Vote UNSUPPORTED = new Vote(false, -1);
+        final boolean enabled;
+        final long connection;
 
-    private final Context context;
-    private final SharedPreferences sharedPrefs;
+        Vote(boolean enabled, long connection) {
+            this.enabled = enabled;
+            this.connection = connection;
+        }
+    }
+
+    interface Listener {
+        void onVoteChanged(Vote vote);
+    }
+
+    private final Context mContext;
+    private final Executor mWorker = Executors.newSingleThreadExecutor();
+    private final ArraySet<Listener> mListeners = new ArraySet<>();
+    // Advanced on the main thread before a release is queued, not when it finally runs.
+    private volatile int mReleaseId;
 
     public ChargeUtils(Context context) {
-        this.context = context;
-        this.sharedPrefs = PreferenceManager.getDefaultSharedPreferences(context);
-    }
-
-    public boolean isBypassChargeEnabled() {
-        String value = FileUtils.readOneLine(BYPASS_CHARGE_NODE);
-        return value != null && BYPASS_ENABLED_STATUS.equals(value.trim());
-    }
-
-    /**
-     * Enables or disables bypass charging.
-     *
-     * @return the outcome of the request; the stored preference is only updated
-     *         when the hardware actually accepted it
-     */
-    public ApplyResult enableBypassCharge(boolean enable) {
-        if (enable) {
-            SafetyCheckResult safetyCheck = performSafetyChecks();
-            if (!safetyCheck.isSafe()) {
-                Log.w(TAG, "Safety check failed: " + safetyCheck.getReason());
-                return new ApplyResult(false, safetyCheck.getReason());
+        mContext = context;
+        IntentFilter filter = new IntentFilter(Intent.ACTION_POWER_DISCONNECTED);
+        filter.addAction(Intent.ACTION_POWER_CONNECTED);
+        filter.addAction(Intent.ACTION_LOCKED_BOOT_COMPLETED);
+        context.registerReceiver(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (Intent.ACTION_POWER_DISCONNECTED.equals(intent.getAction())) {
+                    release(false);
+                } else {
+                    reconcile();
+                }
             }
-        }
-
-        String value = enable ? BYPASS_ENABLED_VALUE : BYPASS_DISABLED_VALUE;
-        if (!FileUtils.writeLine(BYPASS_CHARGE_NODE, value)) {
-            Log.e(TAG, "Failed to write bypass charge status");
-            return new ApplyResult(false,
-                    context.getString(R.string.charge_bypass_write_failed));
-        }
-
-        sharedPrefs.edit().putBoolean(PREF_BYPASS_CHARGE, enable).apply();
-        return new ApplyResult(true, null);
+        }, filter, Context.RECEIVER_NOT_EXPORTED);
+        context.getContentResolver().registerContentObserver(
+                Settings.Global.getUriFor(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED), false,
+                new ContentObserver(new Handler(Looper.getMainLooper())) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        reconcile();
+                    }
+                });
+        reconcile();
     }
 
-    private boolean isNodeAccessible(String node) {
-        return FileUtils.isFileReadable(node) && FileUtils.isFileWritable(node);
+    static boolean developerOptionsEnabled(Context context) {
+        return Settings.Global.getInt(context.getContentResolver(),
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1;
     }
 
-    public boolean isBypassChargeSupported() {
-        return isNodeAccessible(BYPASS_CHARGE_NODE);
+    private Intent batteryStatus() {
+        return mContext.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
     }
 
-    public SafetyCheckResult performSafetyChecks() {
-        if (!isBypassChargeSupported()) {
-            return new SafetyCheckResult(false,
-                context.getString(R.string.charge_safety_not_supported));
-        }
-
-        if (!isChargerConnected()) {
-            return new SafetyCheckResult(false,
-                context.getString(R.string.charge_safety_no_charger));
-        }
-
-        int batteryTemp = getBatteryTemperature();
-        if (batteryTemp >= MAX_BATTERY_TEMP) {
-            return new SafetyCheckResult(false,
-                context.getString(R.string.charge_safety_temp_high, batteryTemp / 10.0f));
-        }
-
-        int batteryLevel = getBatteryCapacity();
-        if (batteryLevel < MIN_BATTERY_CAPACITY) {
-            return new SafetyCheckResult(false,
-                context.getString(R.string.charge_safety_low_level, batteryLevel));
-        }
-
-        return new SafetyCheckResult(true,
-            context.getString(R.string.charge_safety_ok));
+    private static boolean connected(Intent status) {
+        return status != null && status.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) > 0;
     }
 
-    private boolean isChargerConnected() {
-        IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-        Intent batteryStatus = context.registerReceiver(null, filter);
-
-        if (batteryStatus == null) {
-            return false;
+    private void reconcile() {
+        if (!developerOptionsEnabled(mContext) || !connected(batteryStatus())) {
+            release(false);
+        } else {
+            refresh();
         }
-
-        int chargePlug = batteryStatus.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
-        boolean isCharging = chargePlug != 0;
-
-        Log.d(TAG, "Charger status - plugged: " + chargePlug
-                + ", connected: " + isCharging);
-        return isCharging;
     }
 
-    private int getBatteryTemperature() {
-        String tempStr = FileUtils.readOneLine(BATTERY_TEMP_NODE);
-        if (tempStr != null) {
+    void listen(Listener listener) {
+        mListeners.add(listener);
+        refresh();
+    }
+
+    void stopListening(Listener listener) {
+        mListeners.remove(listener);
+    }
+
+    void refresh() {
+        int releaseId = mReleaseId;
+        mWorker.execute(() -> publish(readVote(), releaseId, null));
+    }
+
+    private void publish(Vote vote, int releaseId, String error) {
+        mContext.getMainExecutor().execute(() -> {
+            if (releaseId != mReleaseId) return;
+            for (int i = mListeners.size() - 1; i >= 0; i--) {
+                mListeners.valueAt(i).onVoteChanged(vote);
+            }
+            if (error != null) Toast.makeText(mContext, error, Toast.LENGTH_LONG).show();
+        });
+    }
+
+    private Vote readVote() {
+        if (!FileUtils.isFileWritable(CONTROL)) return Vote.UNSUPPORTED;
+        try (BufferedReader reader = new BufferedReader(new FileReader(VOTE), 64)) {
+            String value = reader.readLine();
+            long connection = Long.parseLong(reader.readLine());
+            if (connection >= 0 && ("0".equals(value) || "1".equals(value) || "-1".equals(value))) {
+                return new Vote("0".equals(value), connection);
+            }
+        } catch (IOException | NumberFormatException e) {
+            Log.w(TAG, "Cannot read bypass charging request", e);
+        }
+        return Vote.UNKNOWN;
+    }
+
+    void release(boolean explicit) {
+        int releaseId = ++mReleaseId;
+        mWorker.execute(() -> {
+            Vote current = readVote();
+            if (!explicit && (current == Vote.UNSUPPORTED || (current != Vote.UNKNOWN
+                    && !current.enabled))) {
+                publish(current, releaseId, null);
+                return;
+            }
+            apply(false, current, releaseId, explicit || current.enabled);
+        });
+    }
+
+    void request(Vote observed, boolean toggle) {
+        int releaseId = mReleaseId;
+        mWorker.execute(() -> {
+            if (releaseId != mReleaseId) return;
+            Vote current = readVote();
+            if (current.connection < 0 || current.connection != observed.connection) {
+                publish(current, releaseId, mContext.getString(R.string.charge_bypass_changed));
+                return;
+            }
+            apply(!toggle || !current.enabled, current, releaseId, true);
+        });
+    }
+
+    private void apply(boolean enable, Vote current, int releaseId, boolean notifyFailure) {
+        String failure = enable ? safetyFailure() : null;
+        if (enable && releaseId != mReleaseId) return;
+        if (failure == null) {
+            String request = enable ? "parts_bypass buck 0 " + current.connection
+                    : "parts_bypass buck 1";
+            boolean written = FileUtils.writeLine(CONTROL, request);
+            Vote actual = readVote();
+            if (!written) {
+                failure = mContext.getString(R.string.charge_bypass_write_failed);
+            } else if (actual.connection < 0 || actual.enabled != enable
+                    || (enable && current.connection != actual.connection)) {
+                failure = mContext.getString(R.string.charge_bypass_unconfirmed);
+            } else {
+                PreferenceManager.getDefaultSharedPreferences(mContext).edit()
+                        .putBoolean(PREF_BYPASS_CHARGE, actual.enabled).apply();
+            }
+            current = actual;
+        }
+        String error = null;
+        if (failure != null) {
+            error = mContext.getString(enable ? R.string.charge_bypass_safety_failed
+                    : R.string.charge_bypass_disable_failed, failure);
+            Log.w(TAG, error);
+        }
+        publish(current, releaseId, notifyFailure ? error : null);
+    }
+
+    private static int batteryValue(String node, Intent status, String extra) {
+        String raw = FileUtils.readOneLine(node);
+        if (raw != null) {
             try {
-                return Integer.parseInt(tempStr.trim());
+                return Integer.parseInt(raw.trim());
             } catch (NumberFormatException e) {
-                Log.e(TAG, "Failed to parse battery temperature from sysfs", e);
+                Log.w(TAG, "Invalid battery reading at " + node);
             }
         }
-
-        IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-        Intent batteryStatus = context.registerReceiver(null, filter);
-
-        if (batteryStatus != null) {
-            int temp = batteryStatus.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
-            Log.d(TAG, "Battery temperature from BatteryManager: " + temp);
-            return temp;
-        }
-
-        Log.w(TAG, "Unable to read battery temperature");
-        return 0;
+        int value = status.getIntExtra(extra, Integer.MIN_VALUE);
+        if (!BatteryManager.EXTRA_LEVEL.equals(extra)) return value;
+        int scale = status.getIntExtra(BatteryManager.EXTRA_SCALE, 0);
+        return value < 0 || scale <= 0 || value > scale ? -1 : (int) (value * 100L / scale);
     }
 
-    private int getBatteryCapacity() {
-        String capacityStr = FileUtils.readOneLine(BATTERY_CAPACITY_NODE);
-        if (capacityStr != null) {
-            try {
-                return Integer.parseInt(capacityStr.trim());
-            } catch (NumberFormatException e) {
-                Log.e(TAG, "Failed to parse battery capacity from sysfs", e);
-            }
+    private String safetyFailure() {
+        Intent status = batteryStatus();
+        if (!connected(status)) return mContext.getString(R.string.charge_safety_no_charger);
+        int temp = batteryValue(BATTERY_TEMP_NODE, status, BatteryManager.EXTRA_TEMPERATURE);
+        int level = batteryValue(BATTERY_CAPACITY_NODE, status, BatteryManager.EXTRA_LEVEL);
+        if (temp == Integer.MIN_VALUE || level < 0 || level > 100) {
+            return mContext.getString(R.string.charge_battery_unknown);
         }
-
-        BatteryManager batteryManager = (BatteryManager) context.getSystemService(Context.BATTERY_SERVICE);
-        if (batteryManager != null) {
-            int level = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-            Log.d(TAG, "Battery capacity from BatteryManager: " + level);
-            return level;
+        if (temp >= MAX_BATTERY_TEMP) {
+            return mContext.getString(R.string.charge_safety_temp_high, temp / 10.0f);
         }
-
-        Log.w(TAG, "Unable to read battery capacity");
-        return 0;
-    }
-
-    public static class ApplyResult {
-        private final boolean success;
-        private final String reason;
-
-        public ApplyResult(boolean success, String reason) {
-            this.success = success;
-            this.reason = reason;
+        if (level < MIN_BATTERY_CAPACITY) {
+            return mContext.getString(R.string.charge_safety_low_level, level);
         }
-
-        public boolean isSuccess() {
-            return success;
+        if (ActivityManager.getCurrentUser() != UserHandle.USER_SYSTEM) {
+            return mContext.getString(R.string.charge_owner_only);
         }
-
-        /**
-         * @return why the request was rejected, null when it succeeded
-         */
-        public String getReason() {
-            return reason;
+        if (!developerOptionsEnabled(mContext)) {
+            return mContext.getString(R.string.charge_dev_options_required);
         }
-    }
-
-    public static class SafetyCheckResult {
-        private final boolean safe;
-        private final String reason;
-
-        public SafetyCheckResult(boolean safe, String reason) {
-            this.safe = safe;
-            this.reason = reason;
-        }
-
-        public boolean isSafe() {
-            return safe;
-        }
-
-        public String getReason() {
-            return reason;
-        }
+        return null;
     }
 }

@@ -16,133 +16,56 @@
 
 package org.lineageos.settings.charge;
 
-import android.content.ComponentName;
-import android.content.Context;
-import android.os.Handler;
-import android.os.Looper;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
-import android.util.Log;
-import android.widget.Toast;
 
+import org.lineageos.settings.PartsApplication;
 import org.lineageos.settings.R;
 
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-
-public class BypassChargeTileService extends TileService {
-
-    private static final String TAG = "BypassChargeTile";
-    private ChargeUtils chargeUtils;
-    private ExecutorService executorService;
-    private Handler mainHandler;
-
-    @Override
-    public void onCreate() {
-        super.onCreate();
-        chargeUtils = new ChargeUtils(this);
-        executorService = Executors.newSingleThreadExecutor();
-        mainHandler = new Handler(Looper.getMainLooper());
-    }
-
-    @Override
-    public void onDestroy() {
-        super.onDestroy();
-        if (executorService != null && !executorService.isShutdown()) {
-            executorService.shutdown();
-        }
-    }
+public class BypassChargeTileService extends TileService implements ChargeUtils.Listener {
+    private ChargeUtils mCharging;
+    private ChargeUtils.Vote mVote;
 
     @Override
     public void onStartListening() {
         super.onStartListening();
+        mCharging = PartsApplication.charging(this);
+        if (mCharging != null) {
+            mCharging.listen(this);
+        } else {
+            onVoteChanged(ChargeUtils.Vote.UNSUPPORTED);
+        }
+    }
 
-        executorService.execute(() -> {
-            if (!isDeveloperOptionsEnabled()) {
-                chargeUtils.enableBypassCharge(false);
-            }
-            boolean enabled = chargeUtils.isBypassChargeEnabled();
-            mainHandler.post(() -> updateTileUI(enabled));
-        });
+    @Override
+    public void onStopListening() {
+        if (mCharging != null) mCharging.stopListening(this);
+        mVote = null;
+        super.onStopListening();
     }
 
     @Override
     public void onClick() {
         super.onClick();
-
-        if (!isDeveloperOptionsEnabled()) {
-            Toast.makeText(this, "Enable Developer Options first", Toast.LENGTH_SHORT).show();
-            executorService.execute(() -> {
-                chargeUtils.enableBypassCharge(false);
-                boolean enabled = chargeUtils.isBypassChargeEnabled();
-                mainHandler.post(() -> updateTileUI(enabled));
-            });
-            return;
+        if (mCharging != null && mVote != null && mVote.connection >= 0) {
+            mCharging.request(mVote, true);
         }
+    }
 
+    @Override
+    public void onVoteChanged(ChargeUtils.Vote vote) {
+        mVote = vote;
         Tile tile = getQsTile();
-        if (tile == null) {
-            return;
-        }
-
-        int currentState = tile.getState();
-        boolean newEnabled = currentState != Tile.STATE_ACTIVE;
-
-        if (newEnabled) {
-            executorService.execute(() -> {
-                ChargeUtils.ApplyResult result = chargeUtils.enableBypassCharge(true);
-
-                mainHandler.post(() -> {
-                    if (result.isSuccess()) {
-                        updateTileUI(true);
-                    } else {
-                        Toast.makeText(this,
-                                getString(R.string.charge_bypass_safety_failed,
-                                        result.getReason()),
-                                Toast.LENGTH_LONG).show();
-                        updateTileUI(false);
-                    }
-                });
-            });
+        if (tile == null) return;
+        if (vote.connection < 0) {
+            tile.setState(Tile.STATE_UNAVAILABLE);
+            tile.setSubtitle(getString(mCharging == null ? R.string.charge_owner_only
+                    : vote == ChargeUtils.Vote.UNKNOWN ? R.string.charge_bypass_unconfirmed
+                    : R.string.charge_bypass_unavailable));
         } else {
-            executorService.execute(() -> {
-                ChargeUtils.ApplyResult result = chargeUtils.enableBypassCharge(false);
-                boolean enabled = chargeUtils.isBypassChargeEnabled();
-                mainHandler.post(() -> {
-                    if (!result.isSuccess()) {
-                        Toast.makeText(this,
-                                getString(R.string.charge_bypass_safety_failed,
-                                        result.getReason()),
-                                Toast.LENGTH_LONG).show();
-                    }
-                    updateTileUI(enabled);
-                });
-            });
+            tile.setState(vote.enabled ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
+            tile.setSubtitle(null);
         }
-    }
-
-    private void updateTileUI(boolean enabled) {
-        Tile tile = getQsTile();
-        if (tile != null) {
-            tile.setState(enabled ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
-            tile.updateTile();
-        }
-    }
-
-    private boolean isDeveloperOptionsEnabled() {
-        return android.provider.Settings.Global.getInt(
-                getContentResolver(),
-                android.provider.Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1;
-    }
-
-    public static void updateTile(Context context) {
-        try {
-            requestListeningState(
-                    context,
-                    new ComponentName(context, BypassChargeTileService.class)
-            );
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to request tile update", e);
-        }
+        tile.updateTile();
     }
 }

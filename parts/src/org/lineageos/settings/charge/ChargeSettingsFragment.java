@@ -18,99 +18,89 @@ package org.lineageos.settings.charge;
 
 import android.app.AlertDialog;
 import android.os.Bundle;
+
 import androidx.preference.Preference;
 import androidx.preference.SwitchPreferenceCompat;
+
 import com.android.settingslib.widget.SettingsBasePreferenceFragment;
+
+import org.lineageos.settings.PartsApplication;
 import org.lineageos.settings.R;
 
 public class ChargeSettingsFragment extends SettingsBasePreferenceFragment
-        implements Preference.OnPreferenceChangeListener {
-
-    private static final String KEY_BYPASS_CHARGE = "bypass_charge";
-
-    private ChargeUtils chargeUtils;
-    private SwitchPreferenceCompat bypassChargePreference;
+        implements ChargeUtils.Listener {
+    private ChargeUtils mCharging;
+    private ChargeUtils.Vote mVote;
+    private SwitchPreferenceCompat mSwitch;
+    private Preference mRelease;
+    private AlertDialog mConfirmation;
 
     @Override
     public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
         setPreferencesFromResource(R.xml.charge_settings, rootKey);
-
-        chargeUtils = new ChargeUtils(requireActivity());
-        bypassChargePreference = findPreference(KEY_BYPASS_CHARGE);
-
-        boolean bypassChargeSupported = chargeUtils.isBypassChargeSupported();
-
-        if (bypassChargePreference != null) {
-            bypassChargePreference.setEnabled(bypassChargeSupported);
-            if (bypassChargeSupported) {
-                bypassChargePreference.setChecked(chargeUtils.isBypassChargeEnabled());
-                bypassChargePreference.setOnPreferenceChangeListener(this);
-            } else {
-                bypassChargePreference.setSummary(R.string.charge_bypass_unavailable);
-            }
+        mCharging = PartsApplication.charging(requireContext());
+        mSwitch = findPreference(ChargeUtils.PREF_BYPASS_CHARGE);
+        mRelease = findPreference("clear_bypass_charge");
+        mSwitch.setEnabled(false);
+        mRelease.setVisible(false);
+        if (mCharging == null) {
+            mSwitch.setSummary(R.string.charge_owner_only);
+            return;
         }
+        mRelease.setOnPreferenceClickListener(preference -> {
+            mCharging.release(true);
+            return true;
+        });
+        mSwitch.setOnPreferenceChangeListener((preference, value) -> {
+            if ((Boolean) value) {
+                confirmEnable(mVote);
+            } else {
+                mCharging.release(true);
+            }
+            return false;
+        });
     }
 
     @Override
-    public boolean onPreferenceChange(Preference preference, Object newValue) {
-        if (KEY_BYPASS_CHARGE.equals(preference.getKey())) {
-            boolean bypassValue = (Boolean) newValue;
-            if (bypassValue) {
-                ChargeUtils.SafetyCheckResult safetyCheck = chargeUtils.performSafetyChecks();
-
-                if (!safetyCheck.isSafe()) {
-                    showError(safetyCheck.getReason());
-                    return false;
-                }
-
-                new AlertDialog.Builder(requireActivity())
-                        .setTitle(R.string.charge_bypass_title)
-                        .setMessage(R.string.charge_bypass_warning)
-                        .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                            ChargeUtils.ApplyResult result =
-                                    chargeUtils.enableBypassCharge(true);
-                            if (bypassChargePreference != null) {
-                                bypassChargePreference.setChecked(result.isSuccess());
-                            }
-                            if (!result.isSuccess()) {
-                                showError(result.getReason());
-                            }
-                            try {
-                                BypassChargeTileService.updateTile(requireActivity());
-                            } catch (Exception e) {
-                            }
-                        })
-                        .setNegativeButton(android.R.string.cancel, (dialog, which) -> {
-                            if (bypassChargePreference != null) {
-                                bypassChargePreference.setChecked(false);
-                            }
-                        })
-                        .show();
-                return false;
-            } else {
-                ChargeUtils.ApplyResult result = chargeUtils.enableBypassCharge(false);
-                try {
-                    BypassChargeTileService.updateTile(requireActivity());
-                } catch (Exception e) {
-                }
-                if (!result.isSuccess()) {
-                    showError(result.getReason());
-                    if (bypassChargePreference != null) {
-                        bypassChargePreference.setChecked(chargeUtils.isBypassChargeEnabled());
-                    }
-                    return false;
-                }
-                return true;
-            }
-        }
-        return false;
+    public void onResume() {
+        super.onResume();
+        if (mCharging != null) mCharging.listen(this);
     }
 
-    private void showError(String reason) {
-        new AlertDialog.Builder(requireActivity())
+    @Override
+    public void onPause() {
+        if (mCharging != null) mCharging.stopListening(this);
+        mSwitch.setEnabled(false);
+        if (mConfirmation != null) mConfirmation.dismiss();
+        super.onPause();
+    }
+
+    private void confirmEnable(ChargeUtils.Vote vote) {
+        if (mConfirmation != null) return;
+        mConfirmation = new AlertDialog.Builder(requireContext())
                 .setTitle(R.string.charge_bypass_title)
-                .setMessage(getString(R.string.charge_bypass_safety_failed, reason))
-                .setPositiveButton(android.R.string.ok, null)
+                .setMessage(R.string.charge_bypass_warning)
+                .setPositiveButton(android.R.string.ok, (dialog, which) ->
+                        mCharging.request(vote, false))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setOnDismissListener(dialog -> {
+                    mConfirmation = null;
+                    mCharging.refresh();
+                })
                 .show();
+    }
+
+    @Override
+    public void onVoteChanged(ChargeUtils.Vote vote) {
+        if (mConfirmation != null && (vote.connection != mVote.connection || vote.enabled)) {
+            mConfirmation.dismiss();
+        }
+        mVote = vote;
+        mRelease.setVisible(vote == ChargeUtils.Vote.UNKNOWN);
+        mSwitch.setVisible(vote != ChargeUtils.Vote.UNKNOWN);
+        mSwitch.setEnabled(vote.connection >= 0);
+        mSwitch.setChecked(vote.enabled);
+        mSwitch.setSummary(vote == ChargeUtils.Vote.UNSUPPORTED
+                ? R.string.charge_bypass_unavailable : R.string.charge_bypass_summary);
     }
 }

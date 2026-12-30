@@ -191,6 +191,23 @@
     <string name="game_bar_longpress_5s">5 giây</string>
     <string name="game_bar_longpress_10s">10 giây</string>
 
+    <string name="charge_bypass_title">Cấp nguồn trực tiếp</string>
+    <string name="charge_bypass_summary">Cấp nguồn trực tiếp cho thiết bị mà không sạc pin</string>
+    <string name="charge_bypass_warning">Cảnh báo: Cấp nguồn trực tiếp có thể khiến thiết bị nóng lên hoặc làm hỏng pin. Hãy thận trọng khi sử dụng.</string>
+    <string name="charge_bypass_unavailable">Thiết bị này không hỗ trợ cấp nguồn trực tiếp</string>
+    <string name="charge_bypass_safety_failed">Không thể bật chế độ cấp nguồn trực tiếp: %s</string>
+    <string name="charge_bypass_disable_failed">Không thể tắt chế độ cấp nguồn trực tiếp: %s</string>
+    <string name="charge_bypass_write_failed">Không thể thay đổi chế độ sạc</string>
+    <string name="charge_bypass_unconfirmed">Không thể xác minh yêu cầu cấp nguồn trực tiếp</string>
+    <string name="charge_bypass_clear">Tắt chế độ cấp nguồn trực tiếp</string>
+    <string name="charge_bypass_changed">Nguồn điện đã thay đổi</string>
+    <string name="charge_dev_options_required">Trước tiên, hãy bật Tùy chọn cho nhà phát triển</string>
+    <string name="charge_owner_only">Chỉ chủ sở hữu thiết bị mới có thể thay đổi chế độ này</string>
+    <string name="charge_battery_unknown">Không thể xác định nhiệt độ hoặc mức pin</string>
+    <string name="charge_safety_no_charger">Chưa kết nối nguồn điện</string>
+    <string name="charge_safety_temp_high">Nhiệt độ pin quá cao (%1$.1f°C)</string>
+    <string name="charge_safety_low_level">Mức pin quá thấp (%1$d%%)</string>
+
     <!-- DC dimming settings -->
     <string name="dc_dimming_enable_title">DC Dimming</string>
     <string name="dc_dimming_enable_summary">Giảm mỏi mắt trong điều kiện ánh sáng yếu</string>
