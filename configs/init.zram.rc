@@ -1,0 +1,4 @@
+on boot
+    write /sys/block/zram0/recomp_algorithm algo=zstd
+    chown root system /sys/block/zram0/recompress_cold
+    chmod 0220 /sys/block/zram0/recompress_cold

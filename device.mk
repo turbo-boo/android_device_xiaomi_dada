@@ -25,6 +25,11 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/init.dada.modem.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.dada.modem.rc \
     vendor/xiaomi/dada-firmware/cn/modemfirmware.img:$(TARGET_COPY_OUT_VENDOR)/firmware/modemfirmware-cn.img
 
+# ZRAM
+PRODUCT_SYSTEM_PROPERTIES += ro.config.zram_idle_recompression=true
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/init.zram.rc:$(TARGET_COPY_OUT_SYSTEM)/etc/init/init.zram.rc
+
 # Android Virtualization Framework
 # Stock pvmfw cannot verify the AVF remote-attestation Service VM shipped by
 # the platform. Keep AVF enabled, but do not attempt unsupported AVF RKP.
