@@ -4,6 +4,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
+import os
+import shutil
+import sys
+import tempfile
 from os import path
 
 import extract_utils.tools
@@ -329,6 +333,112 @@ blob_fixups: blob_fixups_user_type = {
         .apktool_patch('blob-patches/IFAAServiceStock'),
 }
 
+
+def replace_vendor_trees(stages):
+    moved = []
+
+    def move(src, dst):
+        os.rename(src, dst)
+        moved.append((src, dst))
+
+    try:
+        for stage_path, vendor_path in stages:
+            old_path = path.join(stage_path, '.old')
+            os.mkdir(old_path)
+            for src_dir, dst_dir in (
+                (vendor_path, old_path),
+                (stage_path, vendor_path),
+            ):
+                for name in os.listdir(src_dir):
+                    if not name.startswith('.'):
+                        move(path.join(src_dir, name), path.join(dst_dir, name))
+    except BaseException:
+        for src, dst in reversed(moved):
+            os.rename(dst, src)
+        raise
+
+
+class StagedExtractUtils(ExtractUtils):
+    """Replace the vendor trees only after all of them are complete."""
+
+    def run(self):
+        self.__stages = []
+        self.__replaced = False
+
+        try:
+            super().run()
+        finally:
+            for stage_path, _ in self.__stages:
+                old_path = path.join(stage_path, '.old')
+                # Keep the previous files if they could not be restored.
+                if (
+                    self.__replaced
+                    or not path.exists(old_path)
+                    or not os.listdir(old_path)
+                ):
+                    shutil.rmtree(stage_path)
+
+        if self.__stages and not self.__replaced:
+            sys.exit(1)
+
+    def parse_modules(self):
+        super().parse_modules()
+
+        args = self._ExtractUtils__args
+        if args.regenerate_makefiles:
+            return
+
+        keep_existing = args.section is not None or args.no_cleanup
+        for module in self._ExtractUtils__modules:
+            self.__stage(module, keep_existing)
+
+    def write_makefiles(self):
+        super().write_makefiles()
+
+        if self.__stages:
+            replace_vendor_trees(self.__stages)
+            self.__replaced = True
+
+    def __stage(self, module, keep_existing):
+        vendor_path = module.vendor_path
+        os.makedirs(vendor_path, exist_ok=True)
+        stage_path = tempfile.mkdtemp(prefix='.staging-', dir=vendor_path)
+        self.__stages.append((stage_path, vendor_path))
+        # Hide the incomplete tree from the build system.
+        with open(path.join(stage_path, '.find-ignore'), 'w'):
+            pass
+
+        if keep_existing:
+            shutil.copytree(
+                vendor_path,
+                stage_path,
+                symlinks=True,
+                dirs_exist_ok=True,
+                ignore=lambda dir_path, names: [
+                    name
+                    for name in names
+                    if dir_path == vendor_path and name.startswith('.')
+                ],
+            )
+        else:
+            # Pinned files are restored from the existing tree.
+            for proprietary_file in module.proprietary_files:
+                for file in proprietary_file.file_list.pinned_files:
+                    rel_path = path.join(
+                        proprietary_file.vendor_rel_sub_path, file.dst
+                    )
+                    src_path = path.join(vendor_path, rel_path)
+                    if not path.isfile(src_path):
+                        continue
+
+                    dst_path = path.join(stage_path, rel_path)
+                    os.makedirs(path.dirname(dst_path), exist_ok=True)
+                    shutil.copy(src_path, dst_path)
+
+        module.vendor_path = stage_path
+        module.vendor_rro_path = path.join(stage_path, 'rro_overlays')
+
+
 module = ExtractUtilsModule(
     'dada',
     'xiaomi',
@@ -339,7 +449,7 @@ module = ExtractUtilsModule(
 )
 
 if __name__ == '__main__':
-    utils = ExtractUtils.device_with_common(
+    utils = StagedExtractUtils.device_with_common(
         module, 'sm8750-common', module.vendor
     )
     utils.run()
