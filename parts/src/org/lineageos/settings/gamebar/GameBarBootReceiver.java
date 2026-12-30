@@ -33,15 +33,9 @@ public class GameBarBootReceiver extends BroadcastReceiver {
 
     private void restoreOverlayState(Context context) {
         var prefs = PreferenceManager.getDefaultSharedPreferences(context);
-        boolean mainEnabled = prefs.getBoolean("game_bar_enable", false);
-        boolean autoEnabled = prefs.getBoolean("game_bar_auto_enable", false);
-        if (mainEnabled) {
-            GameBar.getInstance(context).applyPreferences();
-            GameBar.getInstance(context).show();
-        }
-        if (autoEnabled) {
-            Intent monitorIntent = new Intent(context, GameBarMonitorService.class);
-            context.startService(monitorIntent);
+        if (prefs.getBoolean("game_bar_enable", false)
+                || prefs.getBoolean("game_bar_auto_enable", false)) {
+            context.startService(new Intent(context, GameBarMonitorService.class));
         }
     }
 }

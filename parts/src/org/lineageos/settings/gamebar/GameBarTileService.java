@@ -16,6 +16,8 @@
 
 package org.lineageos.settings.gamebar;
 
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
@@ -24,13 +26,6 @@ import androidx.preference.PreferenceManager;
 import org.lineageos.settings.R;
 
 public class GameBarTileService extends TileService {
-    private GameBar mGameBar;
-
-    @Override
-    public void onCreate() {
-        super.onCreate();
-        mGameBar = GameBar.getInstance(this);
-    }
 
     @Override
     public void onStartListening() {
@@ -41,23 +36,12 @@ public class GameBarTileService extends TileService {
 
     @Override
     public void onClick() {
-        boolean currentlyEnabled = PreferenceManager.getDefaultSharedPreferences(this)
-                .getBoolean("game_bar_enable", false);
-        boolean newState = !currentlyEnabled;
-
-        PreferenceManager.getDefaultSharedPreferences(this)
-                .edit()
-                .putBoolean("game_bar_enable", newState)
-                .commit();
-
-        updateTileState(newState);
-
-        if (newState) {
-            mGameBar.applyPreferences();
-            mGameBar.show();
-        } else {
-            mGameBar.hide();
-        }
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
+        boolean enabled = !prefs.getBoolean("game_bar_enable", false);
+        prefs.edit().putBoolean("game_bar_enable", enabled).commit();
+        updateTileState(enabled);
+        // The service shows or hides the overlay.
+        startService(new Intent(this, GameBarMonitorService.class));
     }
 
     private void updateTileState(boolean enabled) {

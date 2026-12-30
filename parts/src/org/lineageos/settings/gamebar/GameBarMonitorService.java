@@ -16,30 +16,43 @@
 
 package org.lineageos.settings.gamebar;
 
+import android.app.ActivityTaskManager;
 import android.app.Service;
+import android.app.TaskStackListener;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.os.Handler;
 import android.os.IBinder;
+import android.os.RemoteException;
 import androidx.preference.PreferenceManager;
-import java.util.HashSet;
+import java.util.Collections;
 import java.util.Set;
 
 public class GameBarMonitorService extends Service {
 
-    private static final String PREF_PREFIX = "game_bar";
-    private static final long MONITOR_INTERVAL = 2000; // 2 seconds
-
-    private Handler mHandler;
-    private Runnable mMonitorRunnable;
     private SharedPreferences mPrefs;
+    private boolean mWatchingTasks;
+
+    private final TaskStackListener mTaskListener = new TaskStackListener() {
+        @Override
+        public void onTaskFocusChanged(int taskId, boolean focused) {
+            if (focused) onTaskStackChanged();
+        }
+
+        @Override
+        public void onTaskStackChanged() {
+            getMainExecutor().execute(() -> {
+                if (mWatchingTasks) monitorForegroundApp();
+            });
+        }
+    };
 
     private final SharedPreferences.OnSharedPreferenceChangeListener mPrefsListener =
             new SharedPreferences.OnSharedPreferenceChangeListener() {
                 @Override
                 public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
-                    if (key != null && key.startsWith(PREF_PREFIX)) {
-                        GameBar.getInstance(GameBarMonitorService.this).applyPreferences();
+                    if ("game_bar_enable".equals(key) || "game_bar_auto_enable".equals(key)
+                            || GameBarAppSelectorFragment.PREF_AUTO_APPS.equals(key)) {
+                        monitorForegroundApp();
                     }
                 }
             };
@@ -47,42 +60,46 @@ public class GameBarMonitorService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        mHandler = new Handler();
         mPrefs = PreferenceManager.getDefaultSharedPreferences(this);
         mPrefs.registerOnSharedPreferenceChangeListener(mPrefsListener);
-        mMonitorRunnable = new Runnable() {
-            @Override
-            public void run() {
-                monitorForegroundApp();
-                mHandler.postDelayed(this, MONITOR_INTERVAL);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        // Sticky, so the overlay returns after the process is restarted.
+        monitorForegroundApp();
+        return START_STICKY;
+    }
+
+    private void watchTasks(boolean watch) {
+        if (watch == mWatchingTasks) return;
+        try {
+            if (watch) {
+                ActivityTaskManager.getService().registerTaskStackListener(mTaskListener);
+            } else {
+                ActivityTaskManager.getService().unregisterTaskStackListener(mTaskListener);
             }
-        };
-        mHandler.post(mMonitorRunnable);
+            mWatchingTasks = watch;
+        } catch (RemoteException e) {
+            throw e.rethrowFromSystemServer();
+        }
     }
 
     private void monitorForegroundApp() {
-        boolean show;
-        if (mPrefs.getBoolean("game_bar_enable", false)) {
-            show = true;
-        } else if (mPrefs.getBoolean("game_bar_auto_enable", false)) {
-            String foreground = ForegroundAppDetector.getForegroundPackageName(this);
-            Set<String> autoApps = mPrefs.getStringSet(
-                    GameBarAppSelectorFragment.PREF_AUTO_APPS, new HashSet<>());
-            show = autoApps.contains(foreground);
-        } else {
-            show = false;
-        }
+        boolean manual = mPrefs.getBoolean("game_bar_enable", false);
+        boolean auto = mPrefs.getBoolean("game_bar_auto_enable", false);
+        Set<String> apps = mPrefs.getStringSet(
+                GameBarAppSelectorFragment.PREF_AUTO_APPS, Collections.emptySet());
+        watchTasks(auto && !manual && !apps.isEmpty());
 
         GameBar gameBar = GameBar.getInstance(this);
-        if (!show) {
-            gameBar.hide();
-        } else if (!gameBar.isShowing()) {
-            // GameBar.show() applies the current preferences itself, so only do
-            // the work when the overlay is actually being shown. Re-applying
-            // them on every tick would rebuild the stats views and restart the
-            // update timer continuously.
+        if (manual || (mWatchingTasks && apps.contains(
+                ForegroundAppDetector.getForegroundPackageName(this)))) {
             gameBar.show();
+        } else {
+            gameBar.hide();
         }
+        if (!manual && !auto) stopSelf();
     }
 
     @Override
@@ -93,7 +110,7 @@ public class GameBarMonitorService extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
-        mHandler.removeCallbacks(mMonitorRunnable);
+        watchTasks(false);
         mPrefs.unregisterOnSharedPreferenceChangeListener(mPrefsListener);
     }
 }
