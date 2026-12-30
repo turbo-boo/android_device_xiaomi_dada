@@ -94,6 +94,8 @@
     <string name="game_bar_fps_method_category_title">FPS Measurement Method</string>
     <string name="game_bar_fps_method_title">Select FPS Method</string>
     <string name="game_bar_fps_method_summary">Choose between the New API method (default) and Legacy Sysfs</string>
+    <string name="game_bar_fps_method_new">New API (Default)</string>
+    <string name="game_bar_fps_method_legacy">Legacy Sysfs</string>
     <!-- Customization -->
     <string name="game_bar_customization_title">Customization</string>
     <string name="game_bar_text_size_title">Text Size</string>

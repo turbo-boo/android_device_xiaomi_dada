@@ -6,9 +6,9 @@
 <resources>
 
     <!-- FPS Overlay -->
-    <string-array name="game_bar_fps_method_entries">
-        <item>New API (Default)</item>
-        <item>Legacy Sysfs</item>
+    <string-array name="game_bar_fps_method_entries" translatable="false">
+        <item>@string/game_bar_fps_method_new</item>
+        <item>@string/game_bar_fps_method_legacy</item>
     </string-array>
     <string-array name="game_bar_fps_method_values">
         <item>new</item>
