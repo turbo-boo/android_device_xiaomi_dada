@@ -35,6 +35,10 @@ import org.lineageos.settings.utils.TileUtils
 
 class SaturationFragment : PreferenceFragmentCompat(), Preference.OnPreferenceChangeListener {
 
+    private companion object {
+        const val KEY_PREVIEW_PAGE = "preview_page"
+    }
+
     private var mViewArrowPrevious: View? = null
     private var mViewArrowNext: View? = null
     private var mViewPager: ViewPager? = null
@@ -47,12 +51,17 @@ class SaturationFragment : PreferenceFragmentCompat(), Preference.OnPreferenceCh
         setHasOptionsMenu(true)
 
         val preview = findPreference<LayoutPreference>(Constants.KEY_SATURATION_PREVIEW)
-        preview?.let { addViewPager(it) }
+        preview?.let { addViewPager(it, savedInstanceState?.getInt(KEY_PREVIEW_PAGE) ?: 0) }
 
         mSaturationPreference = findPreference(Constants.KEY_SATURATION)
         mSaturationPreference?.setOnPreferenceChangeListener(this)
 
         SaturationUtils.restoreSaved(requireContext())
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        mViewPager?.let { outState.putInt(KEY_PREVIEW_PAGE, it.currentItem) }
     }
 
     override fun onCreateOptionsMenu(menu: Menu, inflater: MenuInflater) {
@@ -82,7 +91,7 @@ class SaturationFragment : PreferenceFragmentCompat(), Preference.OnPreferenceCh
         }
     }
 
-    private fun addViewPager(preview: LayoutPreference) {
+    private fun addViewPager(preview: LayoutPreference, page: Int) {
         mViewPager = preview.findViewById(R.id.viewpager)
         val drawables = intArrayOf(
             R.drawable.image_preview1,
@@ -96,6 +105,7 @@ class SaturationFragment : PreferenceFragmentCompat(), Preference.OnPreferenceCh
             }
         }
         mViewPager?.adapter = ImagePreviewPagerAdapter(mViewPagerImages!!)
+        mViewPager?.currentItem = page
         mViewArrowPrevious = preview.findViewById(R.id.arrow_previous)
         mViewArrowPrevious?.setOnClickListener { mViewPager?.setCurrentItem(mViewPager?.currentItem?.minus(1) ?: 0, true) }
         mViewArrowNext = preview.findViewById(R.id.arrow_next)
