@@ -5,6 +5,7 @@
 
     <SwitchPreferenceCompat
         android:key="clear_speaker_pref"
+        android:persistent="false"
         android:title="@string/clear_speaker_title"
         android:icon="@drawable/ic_clear_speaker"
         android:summary="@string/clear_speaker_summary"/>

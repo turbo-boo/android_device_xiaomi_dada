@@ -41,7 +41,8 @@ public class ClearSpeakerFragment extends SettingsBasePreferenceFragment impleme
     private static final String PREF_CLEAR_SPEAKER = "clear_speaker_pref";
     private static final int PLAY_DURATION_MS = 30000;
 
-    private Handler mHandler = new Handler(Looper.getMainLooper());
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mStopPlayback = this::stopPlaying;
     private MediaPlayer mMediaPlayer;
     private SwitchPreferenceCompat mClearSpeakerPref;
 
@@ -55,15 +56,11 @@ public class ClearSpeakerFragment extends SettingsBasePreferenceFragment impleme
 
     @Override
     public boolean onPreferenceChange(Preference preference, Object newValue) {
-        if (preference == mClearSpeakerPref) {
-            boolean value = (Boolean) newValue;
-            if (value && startPlaying()) {
-                mHandler.removeCallbacksAndMessages(null);
-                mHandler.postDelayed(this::stopPlaying, PLAY_DURATION_MS);
-                return true;
-            }
+        if (preference != mClearSpeakerPref || !(Boolean) newValue || !startPlaying()) {
+            return false;
         }
-        return false;
+        mHandler.postDelayed(mStopPlayback, PLAY_DURATION_MS);
+        return true;
     }
 
     @Override
@@ -72,39 +69,38 @@ public class ClearSpeakerFragment extends SettingsBasePreferenceFragment impleme
         stopPlaying();
     }
 
-    public boolean startPlaying() {
-        getActivity().setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        mMediaPlayer = new MediaPlayer();
-        mMediaPlayer.setAudioAttributes(new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build());
-        mMediaPlayer.setLooping(true);
+    private boolean startPlaying() {
+        requireActivity().setVolumeControlStream(AudioManager.STREAM_MUSIC);
         try (AssetFileDescriptor afd = getResources().openRawResourceFd(
                 R.raw.clear_speaker_sound)) {
+            if (afd == null) throw new IOException("Speaker sound is not seekable");
+            mMediaPlayer = new MediaPlayer();
+            mMediaPlayer.setOnErrorListener((player, what, extra) -> {
+                if (player == mMediaPlayer) stopPlaying();
+                return true;
+            });
+            mMediaPlayer.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build());
             mMediaPlayer.setDataSource(afd);
-            mMediaPlayer.setVolume(1.0f, 1.0f);
             mMediaPlayer.prepare();
+            mMediaPlayer.setLooping(true);
             mMediaPlayer.start();
             mClearSpeakerPref.setEnabled(false);
-        } catch (IOException | IllegalArgumentException e) {
-            Log.e(TAG, "Failed to play speaker clean sound!", e);
+        } catch (IOException | IllegalArgumentException | IllegalStateException e) {
+            Log.e(TAG, "Failed to play speaker clean sound", e);
+            stopPlaying();
             return false;
         }
         return true;
     }
 
-    public void stopPlaying() {
-        if (mMediaPlayer != null && mMediaPlayer.isPlaying()) {
-            try {
-                mMediaPlayer.stop();
-            } catch (IllegalStateException e) {
-                Log.e(TAG, "Failed to stop media player!", e);
-            } finally {
-                mMediaPlayer.reset();
-                mMediaPlayer.release();
-                mMediaPlayer = null;
-            }
+    private void stopPlaying() {
+        mHandler.removeCallbacks(mStopPlayback);
+        if (mMediaPlayer != null) {
+            mMediaPlayer.release();
+            mMediaPlayer = null;
         }
         mClearSpeakerPref.setEnabled(true);
         mClearSpeakerPref.setChecked(false);
