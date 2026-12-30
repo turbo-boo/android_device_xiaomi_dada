@@ -45,6 +45,7 @@ PRODUCT_PACKAGES += \
 PRODUCT_PACKAGES += \
     FrameworksResDada \
     FrameworksResDadaEsim \
+    LineageSDKOverlayDada \
     SettingsOverlayDada \
     SystemUIResDada
 
