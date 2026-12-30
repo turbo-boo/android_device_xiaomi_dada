@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="game_bar_label_battery_temp">電池温度</string>
+    <string name="game_bar_label_cpu_freq">CPU周波数</string>
+    <string name="game_bar_label_cpu_temp">CPU温度</string>
+    <string name="game_bar_label_gpu_freq">GPU周波数</string>
+    <string name="game_bar_label_gpu_temp">GPU温度</string>
+    <string name="game_bar_cpu_offline">停止中</string>
+    <string name="game_bar_no_items">表示項目が未選択です</string>
+    <string name="game_bar_recording">記録中</string>
+    <string name="game_bar_format_changed">表示形式: %1$s</string>
+    <string name="game_bar_capture_started_auto">選択したアプリで記録を開始します</string>
+</resources>

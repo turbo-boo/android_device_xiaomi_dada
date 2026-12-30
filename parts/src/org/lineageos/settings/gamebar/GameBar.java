@@ -16,22 +16,29 @@
 
 package org.lineageos.settings.gamebar;
 
-import android.app.usage.UsageStatsManager;
+import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.PixelFormat;
+import android.graphics.Point;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.input.InputManager;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
-import android.util.TypedValue;
+import android.os.PowerManager;
+import android.os.SystemClock;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
-import android.view.View;
+import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.WindowMetrics;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -48,6 +55,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Supplier;
 
 public class GameBar {
 
@@ -64,166 +72,221 @@ public class GameBar {
     private static final String PREF_KEY_X = "game_bar_x";
     private static final String PREF_KEY_Y = "game_bar_y";
 
-    private final Context mContext;
-    private final WindowManager mWindowManager;
-    private final Handler mHandler;
-
-    private View mOverlayView;
-    private LinearLayout mRootLayout;
-    private WindowManager.LayoutParams mLayoutParams;
-    private boolean mIsShowing = false;
-
-    private int mTextSizeSp       = 16;
-    private int mBackgroundAlpha  = 128;
-    private int mCornerRadius     = 16;
-    private int mPaddingDp        = 12;
-    private String mTitleColorHex = "#FFFFFF";
-    private String mValueColorHex = "#FFFFFF";
-    private String mOverlayFormat = "full";
-    private String mFpsMethod     = "new";
-    private String mPosition      = "top_left";
-    private String mSplitMode     = "stacked";
-    private int mUpdateIntervalMs = 1000;
-    private boolean mDraggable    = false;
-
-    private boolean mShowBatteryTemp = false;
-    private boolean mShowCpuUsage    = false;
-    private boolean mShowCpuClock    = false;
-    private boolean mShowCpuTemp     = false;
-    private boolean mShowRam         = false;
-    private boolean mShowFps         = false;
-
-    private boolean mShowGpuUsage    = false;
-    private boolean mShowGpuClock    = false;
-    private boolean mShowGpuTemp     = false;
-
-    private boolean mLongPressEnabled      = false;
-    private long mLongPressThresholdMs = 1000;
-    private boolean mPressActive           = false;
-    private float mDownX, mDownY;
+    private static final String NA = "N/A";
+    private static final int MIN_TEXT_SP = 12;
+    private static final int MAX_TEXT_SP = 32;
     private static final float TOUCH_SLOP = 20f;
 
-    private GestureDetector mGestureDetector;
-    private boolean mDoubleTapCaptureEnabled = false;
-    private boolean mSingleTapToggleEnabled  = false;
-    private GradientDrawable mBgDrawable;
+    private static final class Stat {
+        final TextView view;
+        final Supplier<String> value;
 
-    private int mItemSpacingDp = 8;
-
-    private final Runnable mLongPressRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (mPressActive) {
-                openOverlaySettings();
-                mPressActive = false;
-            }
+        Stat(TextView view, Supplier<String> value) {
+            this.view = view;
+            this.value = value;
         }
-    };
+    }
+
+    private final Context mContext;
+    private final WindowManager mWindowManager;
+    private final SharedPreferences mPrefs;
+    private final GameDataExport mExport;
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+    private final GradientDrawable mBgDrawable = new GradientDrawable();
+    private final GestureDetector mGestureDetector;
+
+    // Non-null while shown.
+    private GameBarLayout mLayout;
+    private WindowManager.LayoutParams mLayoutParams;
+    // Tracked only while the overlay is shown.
+    private boolean mScreenOn;
+    // Set when the views no longer match the items and style.
+    private boolean mDirty;
+    private List<Object> mStyle;
+    private final Point mArea = new Point();
+    private final List<Stat> mStats = new ArrayList<>();
+
+    private int mTextSizeSp = 16;
+    private int mPaddingDp = 12;
+    private int mItemSpacingDp = 8;
+    private String mTitleColorHex = "#FFFFFF";
+    private String mValueColorHex = "#4CAF50";
+    private String mOverlayFormat = "full";
+    private String mPosition = "top_left";
+    private String mSplitMode = "stacked";
+    private int mUpdateIntervalMs = 1000;
+
+    private boolean mShowFps;
+    private boolean mShowBatteryTemp;
+    private boolean mShowCpuUsage;
+    private boolean mShowCpuClock;
+    private boolean mShowCpuTemp;
+    private boolean mShowRam;
+    private boolean mShowGpuUsage;
+    private boolean mShowGpuClock;
+    private boolean mShowGpuTemp;
+
+    private boolean mDoubleTapCaptureEnabled;
+    private boolean mSingleTapToggleEnabled;
+    private boolean mLongPressEnabled;
+    private long mLongPressThresholdMs = 1000;
+
+    // The current gesture.
+    private float mDownX, mDownY;
+    private int mStartX, mStartY;
+    private boolean mMoved;
+
+    // The latest readings; negative, NaN or null when not measured.
+    private long mLastSampleTime;
+    private float mFps = -1;
+    private float mBatteryTemp = Float.NaN;
+    private int mCpuUsage = -1;
+    private List<GameBarCpuInfo.CoreFreq> mCpuFreqs;
+    private float mCpuTemp = Float.NaN;
+    private String mRam = NA;
+    private int mGpuUsage = -1;
+    private int mGpuClock = -1;
+    private float mGpuTemp = Float.NaN;
+
+    private final Runnable mLongPressRunnable = this::openOverlaySettings;
 
     private final Runnable mUpdateRunnable = new Runnable() {
         @Override
         public void run() {
-            if (mIsShowing) {
-                updateStats();
-                mHandler.postDelayed(this, mUpdateIntervalMs);
-            }
+            sample();
+            render();
+            // FPS reports arrive only while frames are composed.
+            if (mShowFps || mExport.isCapturing()) mLayout.invalidate();
+            mHandler.postDelayed(this, mUpdateIntervalMs);
         }
+    };
+
+    private final BroadcastReceiver mScreenReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            mScreenOn = Intent.ACTION_SCREEN_ON.equals(intent.getAction());
+            if (!mScreenOn) mHandler.removeCallbacks(mLongPressRunnable);
+            refresh();
+        }
+    };
+
+    private final SharedPreferences.OnSharedPreferenceChangeListener mPrefsListener =
+            (prefs, key) -> onPreferenceChanged(key);
+
+    private final Runnable mCaptureListener = () -> {
+        // Without items, the text depends on the capture state.
+        if (!hasItems()) mDirty = true;
+        refresh();
     };
 
     private GameBar(Context context) {
         mContext = context;
         mWindowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
-        mHandler = new Handler(Looper.getMainLooper());
-
-        mBgDrawable = new GradientDrawable();
-        applyBackgroundStyle();
+        mPrefs = PreferenceManager.getDefaultSharedPreferences(context);
+        mExport = GameDataExport.getInstance(context);
 
         mGestureDetector = new GestureDetector(mContext, new GestureDetector.SimpleOnGestureListener() {
             @Override
             public boolean onDoubleTap(MotionEvent e) {
-                if (mDoubleTapCaptureEnabled) {
-                    if (GameDataExport.getInstance().isCapturing()) {
-                        GameDataExport.getInstance().stopCapture();
-                        Toast.makeText(mContext, R.string.game_bar_capture_stopped, Toast.LENGTH_SHORT).show();
-                    } else {
-                        GameDataExport.getInstance().startCapture();
-                        Toast.makeText(mContext, R.string.game_bar_capture_started, Toast.LENGTH_SHORT).show();
-                    }
-                    return true;
-                }
-                return super.onDoubleTap(e);
+                if (!mDoubleTapCaptureEnabled) return false;
+                toggleCapture();
+                return true;
             }
 
             @Override
             public boolean onSingleTapConfirmed(MotionEvent e) {
-                if (mSingleTapToggleEnabled) {
-                    mOverlayFormat = "full".equals(mOverlayFormat) ? "minimal" : "full";
-                    PreferenceManager.getDefaultSharedPreferences(mContext)
-                        .edit()
-                        .putString("game_bar_format", mOverlayFormat)
-                        .apply();
-                    Toast.makeText(mContext, "Overlay Format: " + mOverlayFormat, Toast.LENGTH_SHORT).show();
-                    updateStats();
-                    return true;
+                if (isHintShown()) {
+                    openOverlaySettings();
+                } else if (mSingleTapToggleEnabled) {
+                    toggleFormat();
+                } else {
+                    return false;
                 }
-                return super.onSingleTapConfirmed(e);
+                return true;
             }
         });
+
+        mPrefs.registerOnSharedPreferenceChangeListener(mPrefsListener);
+        mExport.addStateListener(mCaptureListener);
     }
 
-    public void applyPreferences() {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(mContext);
+    private void onPreferenceChanged(String key) {
+        if (key == null || !key.startsWith("game_bar")) return;
+        // Turning both display modes off ends the capture; its rows are kept for export.
+        if (!mPrefs.getBoolean("game_bar_enable", false)
+                && !mPrefs.getBoolean("game_bar_auto_enable", false)) {
+            mExport.stopCapture();
+        }
+        if (isShowing()) {
+            loadPreferences();
+            updatePosition();
+            refresh();
+        }
+    }
 
-        mShowFps         = prefs.getBoolean("game_bar_fps_enable", false);
-        mShowBatteryTemp = prefs.getBoolean("game_bar_temp_enable", false);
-        mShowCpuUsage    = prefs.getBoolean("game_bar_cpu_usage_enable", false);
-        mShowCpuClock    = prefs.getBoolean("game_bar_cpu_clock_enable", false);
-        mShowCpuTemp     = prefs.getBoolean("game_bar_cpu_temp_enable", false);
-        mShowRam         = prefs.getBoolean("game_bar_ram_enable", false);
+    private void loadPreferences() {
+        mShowFps         = mPrefs.getBoolean("game_bar_fps_enable", false);
+        mShowBatteryTemp = mPrefs.getBoolean("game_bar_temp_enable", false);
+        mShowCpuUsage    = mPrefs.getBoolean("game_bar_cpu_usage_enable", false);
+        mShowCpuClock    = mPrefs.getBoolean("game_bar_cpu_clock_enable", false);
+        mShowCpuTemp     = mPrefs.getBoolean("game_bar_cpu_temp_enable", false);
+        mShowRam         = mPrefs.getBoolean("game_bar_ram_enable", false);
+        mShowGpuUsage    = mPrefs.getBoolean("game_bar_gpu_usage_enable", false);
+        mShowGpuClock    = mPrefs.getBoolean("game_bar_gpu_clock_enable", false);
+        mShowGpuTemp     = mPrefs.getBoolean("game_bar_gpu_temp_enable", false);
+        if (!mShowCpuUsage) GameBarCpuInfo.resetCpuUsage();
 
-        mShowGpuUsage    = prefs.getBoolean("game_bar_gpu_usage_enable", false);
-        mShowGpuClock    = prefs.getBoolean("game_bar_gpu_clock_enable", false);
-        mShowGpuTemp     = prefs.getBoolean("game_bar_gpu_temp_enable", false);
-
-        mDoubleTapCaptureEnabled = prefs.getBoolean("game_bar_doubletap_capture", false);
-        mSingleTapToggleEnabled  = prefs.getBoolean("game_bar_single_tap_toggle", false);
-
-        updateSplitMode(prefs.getString("game_bar_split_mode", "stacked"));
-        updateTextSize(prefs.getInt("game_bar_text_size", 16));
-        updateBackgroundAlpha(prefs.getInt("game_bar_background_alpha", 128));
-        updateCornerRadius(prefs.getInt("game_bar_corner_radius", 16));
-        updatePadding(prefs.getInt("game_bar_padding", 12));
-        updateTitleColor(prefs.getString("game_bar_title_color", "#FFFFFF"));
-        updateValueColor(prefs.getString("game_bar_value_color", "#4CAF50"));
-        updateOverlayFormat(prefs.getString("game_bar_format", "full"));
-        updateUpdateInterval(prefs.getString("game_bar_update_interval", "1000"));
-        updatePosition(prefs.getString("game_bar_position", "top_left"));
-
-        int spacing = prefs.getInt("game_bar_item_spacing", 8);
-        updateItemSpacing(spacing);
-
-        mLongPressEnabled = prefs.getBoolean("game_bar_longpress_enable", false);
-        String lpTimeoutStr = prefs.getString("game_bar_longpress_timeout", "1000");
+        mDoubleTapCaptureEnabled = mPrefs.getBoolean("game_bar_doubletap_capture", false);
+        mSingleTapToggleEnabled  = mPrefs.getBoolean("game_bar_single_tap_toggle", false);
+        mLongPressEnabled        = mPrefs.getBoolean("game_bar_longpress_enable", false);
+        if (!mLongPressEnabled) mHandler.removeCallbacks(mLongPressRunnable);
         try {
-            long lpt = Long.parseLong(lpTimeoutStr);
-            setLongPressThresholdMs(lpt);
+            mLongPressThresholdMs = Long.parseLong(
+                    mPrefs.getString("game_bar_longpress_timeout", "1000"));
         } catch (NumberFormatException ignored) {}
 
-        String fpsMethod = prefs.getString("game_bar_fps_method", "new");
-        if (!fpsMethod.equals(mFpsMethod)) {
-            mFpsMethod = fpsMethod;
-            if (mIsShowing) {
-                // start() re-registers the task callback or, for the legacy
-                // implementation, tears down the one being used so far.
-                GameBarFpsMeter.getInstance(mContext).start();
-            }
+        mSplitMode = mPrefs.getString("game_bar_split_mode", "stacked");
+        mTextSizeSp = Math.max(MIN_TEXT_SP,
+                Math.min(MAX_TEXT_SP, mPrefs.getInt("game_bar_text_size", 16)));
+        mPaddingDp = mPrefs.getInt("game_bar_padding", 12);
+        mItemSpacingDp = mPrefs.getInt("game_bar_item_spacing", 8);
+        mTitleColorHex = mPrefs.getString("game_bar_title_color", "#FFFFFF");
+        mValueColorHex = mPrefs.getString("game_bar_value_color", "#4CAF50");
+        mOverlayFormat = mPrefs.getString("game_bar_format", "full");
+        mPosition = mPrefs.getString("game_bar_position", "top_left");
+
+        mBgDrawable.setColor(
+                Color.argb(mPrefs.getInt("game_bar_background_alpha", 128), 0, 0, 0));
+        mBgDrawable.setCornerRadius(mPrefs.getInt("game_bar_corner_radius", 16));
+
+        int intervalMs = getUpdateIntervalMs(mPrefs);
+        if (intervalMs != mUpdateIntervalMs) {
+            mUpdateIntervalMs = intervalMs;
+            mHandler.removeCallbacks(mUpdateRunnable);
+        }
+
+        List<Object> style = List.of(mShowFps, mShowBatteryTemp, mShowCpuUsage, mShowCpuClock,
+                mShowCpuTemp, mShowRam, mShowGpuUsage, mShowGpuClock, mShowGpuTemp,
+                mOverlayFormat, mSplitMode, mTextSizeSp, mPaddingDp, mItemSpacingDp,
+                mTitleColorHex, mValueColorHex);
+        if (!style.equals(mStyle)) {
+            mStyle = style;
+            mDirty = true;
+        }
+    }
+
+    static int getUpdateIntervalMs(SharedPreferences prefs) {
+        try {
+            return Integer.parseInt(prefs.getString("game_bar_update_interval", "1000"));
+        } catch (NumberFormatException e) {
+            return 1000;
         }
     }
 
     public void show() {
-        if (mIsShowing) return;
+        if (isShowing()) return;
 
-        applyPreferences();
+        loadPreferences();
 
         mLayoutParams = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -232,555 +295,406 @@ public class GameBar {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT
         );
+        applyPosition(mLayoutParams);
+        applyTouchability(mLayoutParams);
 
-        if ("draggable".equals(mPosition)) {
-            mDraggable = true;
-            loadSavedPosition(mLayoutParams);
-            if (mLayoutParams.x == 0 && mLayoutParams.y == 0) {
-                mLayoutParams.gravity = Gravity.TOP | Gravity.START;
-                mLayoutParams.x = 0;
-                mLayoutParams.y = 100;
-            }
-        } else {
-            mDraggable = false;
-            applyPosition(mLayoutParams, mPosition);
-        }
-
-        mOverlayView = new LinearLayout(mContext);
-        mOverlayView.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        ));
-        mRootLayout = (LinearLayout) mOverlayView;
-        applySplitMode();
-        applyBackgroundStyle();
-        applyPadding();
-
-        mOverlayView.setOnTouchListener((v, event) -> {
-            if (mGestureDetector != null && mGestureDetector.onTouchEvent(event)) {
-                return true;
-            }
-            switch (event.getAction()) {
-                case MotionEvent.ACTION_DOWN:
-                    if (mDraggable) {
-                        initialX = mLayoutParams.x;
-                        initialY = mLayoutParams.y;
-                        initialTouchX = event.getRawX();
-                        initialTouchY = event.getRawY();
-                    }
-                    if (mLongPressEnabled) {
-                        mPressActive = true;
-                        mDownX = event.getRawX();
-                        mDownY = event.getRawY();
-                        mHandler.postDelayed(mLongPressRunnable, mLongPressThresholdMs);
-                    }
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                    if (mLongPressEnabled && mPressActive) {
-                        float dx = Math.abs(event.getRawX() - mDownX);
-                        float dy = Math.abs(event.getRawY() - mDownY);
-                        if (dx > TOUCH_SLOP || dy > TOUCH_SLOP) {
-                            mPressActive = false;
-                            mHandler.removeCallbacks(mLongPressRunnable);
-                        }
-                    }
-                    if (mDraggable) {
-                        int deltaX = (int) (event.getRawX() - initialTouchX);
-                        int deltaY = (int) (event.getRawY() - initialTouchY);
-                        mLayoutParams.x = initialX + deltaX;
-                        mLayoutParams.y = initialY + deltaY;
-                        mWindowManager.updateViewLayout(mOverlayView, mLayoutParams);
-                    }
-                    return true;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    if (mLongPressEnabled && mPressActive) {
-                        mPressActive = false;
-                        mHandler.removeCallbacks(mLongPressRunnable);
-                    }
-                    if (mDraggable) {
-                        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(mContext);
-                        prefs.edit()
-                                .putInt(PREF_KEY_X, mLayoutParams.x)
-                                .putInt(PREF_KEY_Y, mLayoutParams.y)
-                                .apply();
-                    }
-                    return true;
-            }
-            return false;
+        mLayout = new GameBarLayout(mContext, () -> {
+            mDirty = true;
+            render();
         });
+        mLayout.setBackground(mBgDrawable);
+        mLayout.setOnTouchListener((view, event) -> onOverlayTouch(event));
+        mDirty = true;
+        render();
+        mWindowManager.addView(mLayout, mLayoutParams);
 
-        mWindowManager.addView(mOverlayView, mLayoutParams);
-        mIsShowing = true;
-        startUpdates();
-
-        // Start the FPS meter if using the new API method.
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            GameBarFpsMeter.getInstance(mContext).start();
-        }
+        IntentFilter screenFilter = new IntentFilter(Intent.ACTION_SCREEN_ON);
+        screenFilter.addAction(Intent.ACTION_SCREEN_OFF);
+        mContext.registerReceiver(mScreenReceiver, screenFilter, Context.RECEIVER_NOT_EXPORTED);
+        mScreenOn = mContext.getSystemService(PowerManager.class).isInteractive();
+        refresh();
     }
-
-    private int initialX, initialY;
-    private float initialTouchX, initialTouchY;
 
     public void hide() {
-        if (!mIsShowing) return;
-        mHandler.removeCallbacksAndMessages(null);
-        if (mOverlayView != null) {
-            mWindowManager.removeView(mOverlayView);
-            mOverlayView = null;
-        }
-        mIsShowing = false;
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            GameBarFpsMeter.getInstance(mContext).stop();
-        }
-    }
-
-    private void updateStats() {
-        if (!mIsShowing || mRootLayout == null) return;
-
-        mRootLayout.removeAllViews();
-
-        List<View> statViews = new ArrayList<>();
-
-        // 1) FPS
-        float fpsVal = GameBarFpsMeter.getInstance(mContext).getFps();
-        String fpsStr = fpsVal >= 0 ? String.format(Locale.getDefault(), "%.0f", fpsVal) : "N/A";
-        if (mShowFps) {
-            statViews.add(createStatLine("FPS", fpsStr));
-        }
-
-        // 2) Battery temp
-        String batteryTempStr = "N/A";
-        if (mShowBatteryTemp) {
-            String tmp = readLine(BATTERY_TEMP_PATH);
-            if (tmp != null && !tmp.isEmpty()) {
-                try {
-                    int raw = Integer.parseInt(tmp.trim());
-                    float c = raw / 10f;
-                    batteryTempStr = String.format(Locale.getDefault(), "%.1f", c);
-                } catch (NumberFormatException ignored) {}
-            }
-            statViews.add(createStatLine("Temp", batteryTempStr + "°C"));
-        }
-
-        // 3) CPU usage
-        String cpuUsageStr = "N/A";
-        if (mShowCpuUsage) {
-            cpuUsageStr = GameBarCpuInfo.getCpuUsage();
-            String display = "N/A".equals(cpuUsageStr) ? "N/A" : cpuUsageStr + "%";
-            statViews.add(createStatLine("CPU", display));
-        }
-
-        // 4) CPU freq
-        if (mShowCpuClock) {
-            List<String> freqs = GameBarCpuInfo.getCpuFrequencies();
-            if (!freqs.isEmpty()) {
-                statViews.add(buildCpuFreqView(freqs));
-            }
-        }
-
-        // 5) CPU temp
-        String cpuTempStr = "N/A";
-        if (mShowCpuTemp) {
-            cpuTempStr = GameBarCpuInfo.getCpuTemp();
-            statViews.add(createStatLine("CPU Temp", "N/A".equals(cpuTempStr) ? "N/A" : cpuTempStr + "°C"));
-        }
-
-        // 6) RAM usage
-        String ramStr = "N/A";
-        if (mShowRam) {
-            ramStr = GameBarMemInfo.getRamUsage();
-            statViews.add(createStatLine("RAM", "N/A".equals(ramStr) ? "N/A" : ramStr + " MB"));
-        }
-
-        // 7) GPU usage
-        String gpuUsageStr = "N/A";
-        if (mShowGpuUsage) {
-            gpuUsageStr = GameBarGpuInfo.getGpuUsage();
-            statViews.add(createStatLine("GPU", "N/A".equals(gpuUsageStr) ? "N/A" : gpuUsageStr + "%"));
-        }
-
-        // 8) GPU clock
-        String gpuClockStr = "N/A";
-        if (mShowGpuClock) {
-            gpuClockStr = GameBarGpuInfo.getGpuClock();
-            statViews.add(createStatLine("GPU Freq", "N/A".equals(gpuClockStr) ? "N/A" : gpuClockStr + "MHz"));
-        }
-
-        // 9) GPU temp
-        String gpuTempStr = "N/A";
-        if (mShowGpuTemp) {
-            gpuTempStr = GameBarGpuInfo.getGpuTemp();
-            statViews.add(createStatLine("GPU Temp", "N/A".equals(gpuTempStr) ? "N/A" : gpuTempStr + "°C"));
-        }
-
-        if ("side_by_side".equals(mSplitMode)) {
-            mRootLayout.setOrientation(LinearLayout.HORIZONTAL);
-            if ("minimal".equals(mOverlayFormat)) {
-                for (int i = 0; i < statViews.size(); i++) {
-                    mRootLayout.addView(statViews.get(i));
-                    if (i < statViews.size() - 1) {
-                        mRootLayout.addView(createDotView());
-                    }
-                }
-            } else {
-                for (View view : statViews) {
-                    mRootLayout.addView(view);
-                }
-            }
-        } else {
-            mRootLayout.setOrientation(LinearLayout.VERTICAL);
-            for (View view : statViews) {
-                mRootLayout.addView(view);
-            }
-        }
-
-        if (GameDataExport.getInstance().isCapturing()) {
-            String dateTime = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(new Date());
-            String pkgName = ForegroundAppDetector.getForegroundPackageName(mContext);
-
-            GameDataExport.getInstance().addOverlayData(
-                    dateTime,
-                    pkgName,
-                    fpsStr,
-                    batteryTempStr,
-                    cpuUsageStr,
-                    cpuTempStr,
-                    gpuUsageStr,
-                    gpuClockStr,
-                    gpuTempStr
-            );
-        }
-
-        if (mLayoutParams != null) {
-            mWindowManager.updateViewLayout(mOverlayView, mLayoutParams);
-        }
-    }
-
-    private View buildCpuFreqView(List<String> freqs) {
-        LinearLayout freqContainer = new LinearLayout(mContext);
-        freqContainer.setOrientation(LinearLayout.HORIZONTAL);
-
-        int spacingPx = dpToPx(mContext, mItemSpacingDp);
-        LinearLayout.LayoutParams outerLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        outerLp.setMargins(spacingPx, spacingPx / 2, spacingPx, spacingPx / 2);
-        freqContainer.setLayoutParams(outerLp);
-
-        if ("full".equals(mOverlayFormat)) {
-            TextView labelTv = new TextView(mContext);
-            labelTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, mTextSizeSp);
-            try {
-                labelTv.setTextColor(Color.parseColor(mTitleColorHex));
-            } catch (Exception e) {
-                labelTv.setTextColor(Color.WHITE);
-            }
-            labelTv.setText("CPU Freq ");
-            freqContainer.addView(labelTv);
-        }
-
-        LinearLayout verticalFreqs = new LinearLayout(mContext);
-        verticalFreqs.setOrientation(LinearLayout.VERTICAL);
-
-        for (String freqLine : freqs) {
-            LinearLayout lineLayout = new LinearLayout(mContext);
-            lineLayout.setOrientation(LinearLayout.HORIZONTAL);
-
-            TextView freqTv = new TextView(mContext);
-            freqTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, mTextSizeSp);
-            try {
-                freqTv.setTextColor(Color.parseColor(mValueColorHex));
-            } catch (Exception e) {
-                freqTv.setTextColor(Color.WHITE);
-            }
-            freqTv.setText(freqLine);
-
-            lineLayout.addView(freqTv);
-
-            LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-            );
-            lineLp.setMargins(spacingPx, spacingPx / 4, spacingPx, spacingPx / 4);
-            lineLayout.setLayoutParams(lineLp);
-
-            verticalFreqs.addView(lineLayout);
-        }
-
-        freqContainer.addView(verticalFreqs);
-        return freqContainer;
-    }
-
-    private LinearLayout createStatLine(String title, String rawValue) {
-        LinearLayout lineLayout = new LinearLayout(mContext);
-        lineLayout.setOrientation(LinearLayout.HORIZONTAL);
-
-        if ("full".equals(mOverlayFormat)) {
-            TextView tvTitle = new TextView(mContext);
-            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, mTextSizeSp);
-            try {
-                tvTitle.setTextColor(Color.parseColor(mTitleColorHex));
-            } catch (Exception e) {
-                tvTitle.setTextColor(Color.WHITE);
-            }
-            tvTitle.setText(title.isEmpty() ? "" : title + " ");
-
-            TextView tvValue = new TextView(mContext);
-            tvValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, mTextSizeSp);
-            try {
-                tvValue.setTextColor(Color.parseColor(mValueColorHex));
-            } catch (Exception e) {
-                tvValue.setTextColor(Color.WHITE);
-            }
-            tvValue.setText(rawValue);
-
-            lineLayout.addView(tvTitle);
-            lineLayout.addView(tvValue);
-        } else {
-            TextView tvMinimal = new TextView(mContext);
-            tvMinimal.setTextSize(TypedValue.COMPLEX_UNIT_SP, mTextSizeSp);
-            try {
-                tvMinimal.setTextColor(Color.parseColor(mValueColorHex));
-            } catch (Exception e) {
-                tvMinimal.setTextColor(Color.WHITE);
-            }
-            tvMinimal.setText(rawValue);
-            lineLayout.addView(tvMinimal);
-        }
-
-        int spacingPx = dpToPx(mContext, mItemSpacingDp);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        lp.setMargins(spacingPx, spacingPx / 2, spacingPx, spacingPx / 2);
-        lineLayout.setLayoutParams(lp);
-
-        return lineLayout;
-    }
-
-    private View createDotView() {
-        TextView dotView = new TextView(mContext);
-        dotView.setTextSize(TypedValue.COMPLEX_UNIT_SP, mTextSizeSp);
-        try {
-            dotView.setTextColor(Color.parseColor(mValueColorHex));
-        } catch (Exception e) {
-            dotView.setTextColor(Color.WHITE);
-        }
-        dotView.setText(" . ");
-        return dotView;
-    }
-
-    public void setShowBatteryTemp(boolean show) { mShowBatteryTemp = show; }
-    public void setShowCpuUsage(boolean show)    { mShowCpuUsage = show; }
-    public void setShowCpuClock(boolean show)    { mShowCpuClock = show; }
-    public void setShowCpuTemp(boolean show)     { mShowCpuTemp = show; }
-    public void setShowRam(boolean show)         { mShowRam = show; }
-    public void setShowFps(boolean show)         { mShowFps = show; }
-
-    public void setShowGpuUsage(boolean show)    { mShowGpuUsage = show; }
-    public void setShowGpuClock(boolean show)    { mShowGpuClock = show; }
-    public void setShowGpuTemp(boolean show)     { mShowGpuTemp = show; }
-
-    public void updateTextSize(int sp) {
-        mTextSizeSp = sp;
-    }
-
-    public void updateCornerRadius(int radius) {
-        mCornerRadius = radius;
-        applyBackgroundStyle();
-    }
-
-    public void updateBackgroundAlpha(int alpha) {
-        mBackgroundAlpha = alpha;
-        applyBackgroundStyle();
-    }
-
-    public void updatePadding(int dp) {
-        mPaddingDp = dp;
-        applyPadding();
-    }
-
-    public void updateTitleColor(String hex) {
-        mTitleColorHex = hex;
-    }
-
-    public void updateValueColor(String hex) {
-        mValueColorHex = hex;
-    }
-
-    public void updateOverlayFormat(String format) {
-        if (format == null || format.equals(mOverlayFormat)) return;
-
-        mOverlayFormat = format;
-        if (mIsShowing) {
-            updateStats();
-        }
-    }
-
-    public void updateItemSpacing(int dp) {
-        if (dp == mItemSpacingDp) return;
-
-        mItemSpacingDp = dp;
-        if (mIsShowing) {
-            updateStats();
-        }
-    }
-
-    private void applyBackgroundStyle() {
-        int color = Color.argb(mBackgroundAlpha, 0, 0, 0);
-        mBgDrawable.setColor(color);
-        mBgDrawable.setCornerRadius(mCornerRadius);
-
-        if (mOverlayView != null) {
-            mOverlayView.setBackground(mBgDrawable);
-        }
-    }
-
-    private void applyPadding() {
-        if (mRootLayout != null) {
-            int px = dpToPx(mContext, mPaddingDp);
-            mRootLayout.setPadding(px, px, px, px);
-        }
-    }
-
-    public void updatePosition(String pos) {
-        mPosition = pos;
-        if (mIsShowing && mOverlayView != null && mLayoutParams != null) {
-            if ("draggable".equals(mPosition)) {
-                mDraggable = true;
-                loadSavedPosition(mLayoutParams);
-                if (mLayoutParams.x == 0 && mLayoutParams.y == 0) {
-                    mLayoutParams.gravity = Gravity.TOP | Gravity.START;
-                    mLayoutParams.x = 0;
-                    mLayoutParams.y = 100;
-                }
-            } else {
-                mDraggable = false;
-                applyPosition(mLayoutParams, mPosition);
-            }
-            mWindowManager.updateViewLayout(mOverlayView, mLayoutParams);
-        }
-    }
-
-    public void updateSplitMode(String mode) {
-        if (mode == null || mode.equals(mSplitMode)) return;
-
-        mSplitMode = mode;
-        if (mIsShowing && mOverlayView != null) {
-            applySplitMode();
-            updateStats();
-        }
-    }
-
-    public void updateUpdateInterval(String intervalStr) {
-        int intervalMs;
-        try {
-            intervalMs = Integer.parseInt(intervalStr);
-        } catch (NumberFormatException e) {
-            intervalMs = 1000;
-        }
-        // Rescheduling the update timer also restarts the current interval, so
-        // only do it when the interval actually changed.
-        if (intervalMs == mUpdateIntervalMs) return;
-
-        mUpdateIntervalMs = intervalMs;
-        if (mIsShowing) {
-            startUpdates();
-        }
+        if (!isShowing()) return;
+        mContext.unregisterReceiver(mScreenReceiver);
+        mHandler.removeCallbacks(mLongPressRunnable);
+        mWindowManager.removeView(mLayout);
+        mLayout = null;
+        mLayoutParams = null;
+        mStats.clear();
+        updateSampling();
+        GameBarFpsMeter.getInstance(mContext).stop();
     }
 
     public boolean isShowing() {
-        return mIsShowing;
+        return mLayout != null;
     }
 
-    public void setLongPressEnabled(boolean enabled) {
-        mLongPressEnabled = enabled;
-    }
-    public void setLongPressThresholdMs(long ms) {
-        mLongPressThresholdMs = ms;
+    private boolean hasItems() {
+        return mShowFps || mShowBatteryTemp || mShowCpuUsage || mShowCpuClock || mShowCpuTemp
+                || mShowRam || mShowGpuUsage || mShowGpuClock || mShowGpuTemp;
     }
 
-    public void setDoubleTapCaptureEnabled(boolean enabled) {
-        mDoubleTapCaptureEnabled = enabled;
+    private boolean isHintShown() {
+        return !hasItems() && !mExport.isCapturing();
     }
 
-    public void setSingleTapToggleEnabled(boolean enabled) {
-        mSingleTapToggleEnabled = enabled;
+    /** Matches measurement, drawing and touch handling to the screen, items and capture. */
+    private void refresh() {
+        if (!isShowing()) return;
+        updateFpsMeter();
+        updateSampling();
+        render();
+        updateTouchability();
     }
 
-    private void startUpdates() {
-        mHandler.removeCallbacksAndMessages(null);
-        mHandler.post(mUpdateRunnable);
-    }
-
-    private void applySplitMode() {
-        if (mRootLayout == null) return;
-        if ("side_by_side".equals(mSplitMode)) {
-            mRootLayout.setOrientation(LinearLayout.HORIZONTAL);
+    private void updateFpsMeter() {
+        GameBarFpsMeter meter = GameBarFpsMeter.getInstance(mContext);
+        if (mScreenOn && (mShowFps || mExport.isCapturing())) {
+            meter.start();
         } else {
-            mRootLayout.setOrientation(LinearLayout.VERTICAL);
+            meter.stop();
         }
     }
 
-    private void loadSavedPosition(WindowManager.LayoutParams lp) {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(mContext);
-        int savedX = prefs.getInt(PREF_KEY_X, Integer.MIN_VALUE);
-        int savedY = prefs.getInt(PREF_KEY_Y, Integer.MIN_VALUE);
-        if (savedX != Integer.MIN_VALUE && savedY != Integer.MIN_VALUE) {
-            lp.gravity = Gravity.TOP | Gravity.START;
-            lp.x = savedX;
-            lp.y = savedY;
+    private void updateSampling() {
+        if (isShowing() && mScreenOn && (hasItems() || mExport.isCapturing())) {
+            if (!mHandler.hasCallbacks(mUpdateRunnable)) {
+                long delay = mLastSampleTime == 0 ? 0
+                        : mLastSampleTime + mUpdateIntervalMs - SystemClock.uptimeMillis();
+                mHandler.postDelayed(mUpdateRunnable, Math.max(0, delay));
+            }
+        } else {
+            mHandler.removeCallbacks(mUpdateRunnable);
+            clearSample();
         }
     }
 
-    private void applyPosition(WindowManager.LayoutParams lp, String pos) {
-        switch (pos) {
-            case "top_left":
+    private void clearSample() {
+        mLastSampleTime = 0;
+        mFps = -1;
+        mBatteryTemp = Float.NaN;
+        mCpuUsage = -1;
+        mCpuFreqs = null;
+        mCpuTemp = Float.NaN;
+        mRam = NA;
+        mGpuUsage = -1;
+        mGpuClock = -1;
+        mGpuTemp = Float.NaN;
+        GameBarCpuInfo.resetCpuUsage();
+    }
+
+    private void sample() {
+        mLastSampleTime = SystemClock.uptimeMillis();
+        boolean capturing = mExport.isCapturing();
+        ActivityManager.RunningTaskInfo task = null;
+        if (capturing) {
+            // Measure the task that the row names.
+            task = ForegroundAppDetector.getForegroundTask(mContext);
+            if (task != null) GameBarFpsMeter.getInstance(mContext).follow(task.taskId);
+        }
+
+        mFps = mShowFps || capturing ? GameBarFpsMeter.getInstance(mContext).getFps() : -1;
+        mBatteryTemp = mShowBatteryTemp ? readBatteryTemp() : Float.NaN;
+        mCpuUsage = mShowCpuUsage ? GameBarCpuInfo.getCpuUsage() : -1;
+        mCpuFreqs = mShowCpuClock ? GameBarCpuInfo.getCpuFrequencies() : null;
+        mCpuTemp = mShowCpuTemp ? GameBarCpuInfo.getCpuTemp() : Float.NaN;
+        mRam = mShowRam ? GameBarMemInfo.getRamUsage() : NA;
+        mGpuUsage = mShowGpuUsage ? GameBarGpuInfo.getGpuUsage() : -1;
+        mGpuClock = mShowGpuClock ? GameBarGpuInfo.getGpuClock() : -1;
+        mGpuTemp = mShowGpuTemp ? GameBarGpuInfo.getGpuTemp() : Float.NaN;
+
+        if (capturing) {
+            mExport.addOverlayData(
+                    new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(new Date()),
+                    ForegroundAppDetector.getPackageName(task),
+                    formatFps(Locale.ROOT, mFps),
+                    formatTemp(Locale.ROOT, mBatteryTemp),
+                    formatCount(mCpuUsage),
+                    formatTemp(Locale.ROOT, mCpuTemp),
+                    formatCount(mGpuUsage),
+                    formatCount(mGpuClock),
+                    formatTemp(Locale.ROOT, mGpuTemp));
+        }
+    }
+
+    /** Shows the latest readings, without taking new ones. */
+    private void render() {
+        if (mLayout == null) return;
+        if (mDirty) rebuild();
+        for (Stat stat : mStats) {
+            String value = stat.value.get();
+            if (!value.contentEquals(stat.view.getText())) stat.view.setText(value);
+        }
+        mLayout.fit(mArea.x, mArea.y);
+    }
+
+    private void rebuild() {
+        mDirty = false;
+        updateArea();
+        mStats.clear();
+        mLayout.reset("side_by_side".equals(mSplitMode), dpToPx(mPaddingDp),
+                dpToPx(mItemSpacingDp), mTextSizeSp);
+
+        if (!hasItems()) {
+            mLayout.addItem(createText(mContext.getString(mExport.isCapturing()
+                    ? R.string.game_bar_recording : R.string.game_bar_no_items), mValueColorHex));
+            return;
+        }
+        if (mShowFps) {
+            addStat("FPS", () -> formatFps(Locale.getDefault(), mFps));
+        }
+        if (mShowBatteryTemp) {
+            addStat(mContext.getString(R.string.game_bar_label_battery_temp),
+                    () -> withUnit(formatTemp(Locale.getDefault(), mBatteryTemp), "°C"));
+        }
+        if (mShowCpuUsage) {
+            addStat("CPU", () -> withUnit(formatCount(mCpuUsage), "%"));
+        }
+        if (mShowCpuClock) {
+            addStat(mContext.getString(R.string.game_bar_label_cpu_freq), this::formatCpuFreqs);
+        }
+        if (mShowCpuTemp) {
+            addStat(mContext.getString(R.string.game_bar_label_cpu_temp),
+                    () -> withUnit(formatTemp(Locale.getDefault(), mCpuTemp), "°C"));
+        }
+        if (mShowRam) {
+            addStat("RAM", () -> withUnit(mRam, " MB"));
+        }
+        if (mShowGpuUsage) {
+            addStat("GPU", () -> withUnit(formatCount(mGpuUsage), "%"));
+        }
+        if (mShowGpuClock) {
+            addStat(mContext.getString(R.string.game_bar_label_gpu_freq),
+                    () -> withUnit(formatCount(mGpuClock), "MHz"));
+        }
+        if (mShowGpuTemp) {
+            addStat(mContext.getString(R.string.game_bar_label_gpu_temp),
+                    () -> withUnit(formatTemp(Locale.getDefault(), mGpuTemp), "°C"));
+        }
+    }
+
+    private void addStat(String title, Supplier<String> value) {
+        boolean minimal = "minimal".equals(mOverlayFormat);
+        LinearLayout line = new LinearLayout(mContext);
+        if (!minimal) line.addView(createText(title + " ", mTitleColorHex));
+        TextView valueView = createText(NA, mValueColorHex);
+        line.addView(valueView);
+        if (minimal && "side_by_side".equals(mSplitMode) && !mStats.isEmpty()) {
+            mLayout.addSeparator(createText(" . ", mValueColorHex));
+        }
+        mLayout.addItem(line);
+        mStats.add(new Stat(valueView, value));
+    }
+
+    private TextView createText(String text, String colorHex) {
+        TextView view = new TextView(mContext);
+        try {
+            view.setTextColor(Color.parseColor(colorHex));
+        } catch (IllegalArgumentException e) {
+            view.setTextColor(Color.WHITE);
+        }
+        view.setText(text);
+        return view;
+    }
+
+    private String formatCpuFreqs() {
+        if (mCpuFreqs == null || mCpuFreqs.isEmpty()) return NA;
+        StringBuilder sb = new StringBuilder();
+        for (GameBarCpuInfo.CoreFreq freq : mCpuFreqs) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append("cpu").append(freq.cores).append(": ");
+            if (!freq.online) {
+                sb.append(mContext.getString(R.string.game_bar_cpu_offline));
+            } else if (freq.mhz < 0) {
+                sb.append(NA);
+            } else {
+                sb.append(freq.mhz).append(" MHz");
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String formatFps(Locale locale, float fps) {
+        return fps >= 0 ? String.format(locale, "%.0f", fps) : NA;
+    }
+
+    private static String formatTemp(Locale locale, float celsius) {
+        return Float.isNaN(celsius) ? NA : String.format(locale, "%.1f", celsius);
+    }
+
+    private static String formatCount(int value) {
+        return value >= 0 ? Integer.toString(value) : NA;
+    }
+
+    private static String withUnit(String value, String unit) {
+        return NA.equals(value) ? NA : value + unit;
+    }
+
+    private static float readBatteryTemp() {
+        try (BufferedReader br = new BufferedReader(new FileReader(BATTERY_TEMP_PATH))) {
+            String line = br.readLine();
+            return line != null ? Integer.parseInt(line.trim()) / 10f : Float.NaN;
+        } catch (IOException | NumberFormatException e) {
+            return Float.NaN;
+        }
+    }
+
+    /** The largest size the overlay window can take. */
+    private void updateArea() {
+        WindowMetrics metrics = mWindowManager.getCurrentWindowMetrics();
+        Insets insets = metrics.getWindowInsets().getInsets(
+                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        Rect bounds = metrics.getBounds();
+        mArea.set(bounds.width() - insets.left - insets.right,
+                bounds.height() - insets.top - insets.bottom);
+    }
+
+    private void applyPosition(WindowManager.LayoutParams lp) {
+        lp.x = 0;
+        lp.y = 100;
+        switch (mPosition) {
+            case "draggable":
                 lp.gravity = Gravity.TOP | Gravity.START;
-                lp.x = 0;
-                lp.y = 100;
+                if (mPrefs.contains(PREF_KEY_X) && mPrefs.contains(PREF_KEY_Y)) {
+                    lp.x = mPrefs.getInt(PREF_KEY_X, 0);
+                    lp.y = mPrefs.getInt(PREF_KEY_Y, 0);
+                }
                 break;
             case "top_center":
                 lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-                lp.y = 100;
                 break;
             case "top_right":
                 lp.gravity = Gravity.TOP | Gravity.END;
-                lp.x = 0;
-                lp.y = 100;
                 break;
             case "bottom_left":
                 lp.gravity = Gravity.BOTTOM | Gravity.START;
-                lp.x = 0;
-                lp.y = 100;
                 break;
             case "bottom_center":
                 lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-                lp.y = 100;
                 break;
             case "bottom_right":
                 lp.gravity = Gravity.BOTTOM | Gravity.END;
-                lp.x = 0;
-                lp.y = 100;
                 break;
             default:
                 lp.gravity = Gravity.TOP | Gravity.START;
-                lp.x = 0;
-                lp.y = 100;
                 break;
         }
     }
 
-    private String readLine(String path) {
-        try (BufferedReader br = new BufferedReader(new FileReader(path))) {
-            return br.readLine();
-        } catch (IOException e) {
-            return null;
+    private void updatePosition() {
+        WindowManager.LayoutParams lp = mLayoutParams;
+        int gravity = lp.gravity;
+        int x = lp.x;
+        int y = lp.y;
+        applyPosition(lp);
+        if (lp.gravity != gravity || lp.x != x || lp.y != y) {
+            mWindowManager.updateViewLayout(mLayout, lp);
         }
+    }
+
+    /** Lets touches through to the app below when the overlay has no use for them. */
+    private void applyTouchability(WindowManager.LayoutParams lp) {
+        if (isHintShown() || "draggable".equals(mPosition) || mLongPressEnabled
+                || mSingleTapToggleEnabled || mDoubleTapCaptureEnabled) {
+            lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            lp.alpha = 1f;
+        } else {
+            lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            // Touches pass through an untrusted window only up to this opacity.
+            lp.alpha = mContext.getSystemService(InputManager.class)
+                    .getMaximumObscuringOpacityForTouch();
+        }
+    }
+
+    private void updateTouchability() {
+        int flags = mLayoutParams.flags;
+        float alpha = mLayoutParams.alpha;
+        applyTouchability(mLayoutParams);
+        if (mLayoutParams.flags != flags || mLayoutParams.alpha != alpha) {
+            mHandler.removeCallbacks(mLongPressRunnable);
+            mWindowManager.updateViewLayout(mLayout, mLayoutParams);
+        }
+    }
+
+    private boolean onOverlayTouch(MotionEvent event) {
+        if (!isShowing()) return true;
+        mGestureDetector.onTouchEvent(event);
+        boolean draggable = "draggable".equals(mPosition);
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                mDownX = event.getRawX();
+                mDownY = event.getRawY();
+                mMoved = false;
+                if (draggable) {
+                    // Start where the window is shown, which differs from a saved position
+                    // that is off screen, e.g. after rotating.
+                    updateArea();
+                    mStartX = clamp(mLayoutParams.x, mArea.x - mLayout.getWidth());
+                    mStartY = clamp(mLayoutParams.y, mArea.y - mLayout.getHeight());
+                }
+                if (mLongPressEnabled) {
+                    mHandler.postDelayed(mLongPressRunnable, mLongPressThresholdMs);
+                }
+                break;
+            case MotionEvent.ACTION_MOVE:
+                float dx = event.getRawX() - mDownX;
+                float dy = event.getRawY() - mDownY;
+                if (!mMoved && (Math.abs(dx) > TOUCH_SLOP || Math.abs(dy) > TOUCH_SLOP)) {
+                    mMoved = true;
+                    mHandler.removeCallbacks(mLongPressRunnable);
+                }
+                if (mMoved && draggable) {
+                    mLayoutParams.x = clamp(mStartX + (int) dx, mArea.x - mLayout.getWidth());
+                    mLayoutParams.y = clamp(mStartY + (int) dy, mArea.y - mLayout.getHeight());
+                    mWindowManager.updateViewLayout(mLayout, mLayoutParams);
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+                mHandler.removeCallbacks(mLongPressRunnable);
+                if (mMoved && draggable) {
+                    mPrefs.edit()
+                            .putInt(PREF_KEY_X, mLayoutParams.x)
+                            .putInt(PREF_KEY_Y, mLayoutParams.y)
+                            .apply();
+                }
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                mHandler.removeCallbacks(mLongPressRunnable);
+                // Back to the saved position.
+                if (mMoved && draggable) updatePosition();
+                break;
+        }
+        return true;
+    }
+
+    private static int clamp(int value, int max) {
+        return Math.max(0, Math.min(value, max));
+    }
+
+    private void toggleCapture() {
+        if (mExport.isCapturing()) {
+            mExport.stopCapture();
+            showToast(R.string.game_bar_capture_stopped);
+        } else if (mExport.hasUnexportedData()) {
+            showToast(R.string.game_bar_capture_unexported_hint);
+        } else if (mExport.startCapture()) {
+            showToast(R.string.game_bar_capture_started);
+        }
+    }
+
+    private void toggleFormat() {
+        boolean minimal = "full".equals(mOverlayFormat);
+        mPrefs.edit().putString("game_bar_format", minimal ? "minimal" : "full").apply();
+        Toast.makeText(mContext, mContext.getString(R.string.game_bar_format_changed,
+                mContext.getString(minimal
+                        ? R.string.game_bar_format_minimal : R.string.game_bar_format_full)),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void showToast(int resId) {
+        Toast.makeText(mContext, resId, Toast.LENGTH_SHORT).show();
     }
 
     private void openOverlaySettings() {
@@ -793,8 +707,7 @@ public class GameBar {
         }
     }
 
-    private static int dpToPx(Context context, int dp) {
-        float scale = context.getResources().getDisplayMetrics().density;
-        return Math.round(dp * scale);
+    private int dpToPx(int dp) {
+        return Math.round(dp * mContext.getResources().getDisplayMetrics().density);
     }
 }

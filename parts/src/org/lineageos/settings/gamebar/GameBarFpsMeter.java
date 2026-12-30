@@ -16,9 +16,13 @@
 
 package org.lineageos.settings.gamebar;
 
+import android.app.ActivityManager;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
 import android.view.WindowManager;
 import android.window.TaskFpsCallback;
 
@@ -27,28 +31,27 @@ import androidx.preference.PreferenceManager;
 import java.io.BufferedReader;
 import java.io.FileReader;
 import java.io.IOException;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 
 public class GameBarFpsMeter {
 
-    private static final float TOLERANCE = 0.1f;
-    private static final long STALENESS_THRESHOLD_MS = 2000;
+    private static final String TAG = "GameBarFpsMeter";
+    // Time allowed beyond one overlay update for the next report.
+    private static final long STALENESS_MARGIN_MS = 2000;
     private static final long TASK_CHECK_INTERVAL_MS = 1000;
-    private static final long RESTART_DELAY_MS = 500;
     private static final String LEGACY_FPS_PATH = "/sys/class/drm/card0-sde-crtc-0/measured_fps";
 
     private static GameBarFpsMeter sInstance;
     private final Context mContext;
     private final WindowManager mWindowManager;
     private final SharedPreferences mPrefs;
-    private float mCurrentFps = 0f;
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+    // Negative until the current registration reports.
+    private float mCurrentFps = -1f;
+    // Non-null while registered. Reports from any other instance are outdated.
     private TaskFpsCallback mTaskFpsCallback;
-    private boolean mCallbackRegistered = false;
     private boolean mStarted = false;
     private int mCurrentTaskId = -1;
-    private long mLastFpsUpdateTime = System.currentTimeMillis();
-    private final android.os.Handler mHandler = new android.os.Handler();
+    private long mLastFpsUpdateTime;
 
     public static synchronized GameBarFpsMeter getInstance(Context context) {
         if (sInstance == null) {
@@ -61,59 +64,67 @@ public class GameBarFpsMeter {
         mContext = context;
         mWindowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
         mPrefs = PreferenceManager.getDefaultSharedPreferences(mContext);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            mTaskFpsCallback = new TaskFpsCallback() {
-                @Override
-                public void onFpsReported(float fps) {
-                    if (fps > 0) {
-                        mCurrentFps = fps;
-                        mLastFpsUpdateTime = System.currentTimeMillis();
-                    }
-                }
-            };
-        }
     }
 
+    /** Must be called on the main thread, like {@link #stop()}. */
     public void start() {
-        stop();
-
-        String method = mPrefs.getString("game_bar_fps_method", "new");
-        if (!"new".equals(method)) return;
+        if (!"new".equals(mPrefs.getString("game_bar_fps_method", "new"))) {
+            stop();
+            return;
+        }
+        if (mStarted) return;
 
         mStarted = true;
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            int taskId = getFocusedTaskId();
-            if (taskId <= 0) {
-                return;
-            }
-            mCurrentTaskId = taskId;
-            try {
-                mWindowManager.registerTaskFpsCallback(mCurrentTaskId, Runnable::run, mTaskFpsCallback);
-                mCallbackRegistered = true;
-            } catch (Exception e) {
-            }
-            mLastFpsUpdateTime = System.currentTimeMillis();
-            mHandler.postDelayed(mTaskCheckRunnable, TASK_CHECK_INTERVAL_MS);
-        }
+        mTaskCheckRunnable.run();
     }
 
     public void stop() {
         mStarted = false;
-        mHandler.removeCallbacks(mRestartRunnable);
         mHandler.removeCallbacks(mTaskCheckRunnable);
         unregisterCallback();
-        mCurrentTaskId = -1;
+    }
+
+    /** Measures {@code taskId} from now on, dropping what was reported for another task. */
+    void follow(int taskId) {
+        if (!mStarted || taskId <= 0 || taskId == mCurrentTaskId) return;
+        unregisterCallback();
+        registerCallback(taskId);
+    }
+
+    private void registerCallback(int taskId) {
+        TaskFpsCallback callback = new TaskFpsCallback() {
+            @Override
+            public void onFpsReported(float fps) {
+                // 0 is a real reading: nothing was presented.
+                if (this != mTaskFpsCallback || !(fps >= 0f) || Float.isInfinite(fps)) return;
+                mCurrentFps = fps;
+                mLastFpsUpdateTime = SystemClock.uptimeMillis();
+            }
+        };
+        try {
+            mWindowManager.registerTaskFpsCallback(taskId, mContext.getMainExecutor(), callback);
+        } catch (RuntimeException e) {
+            // The task may be gone already; the next check tries again.
+            Log.w(TAG, "Failed to register FPS callback for task " + taskId, e);
+            return;
+        }
+        mTaskFpsCallback = callback;
+        mCurrentTaskId = taskId;
+        mLastFpsUpdateTime = SystemClock.uptimeMillis();
     }
 
     private void unregisterCallback() {
-        if (!mCallbackRegistered) return;
+        mCurrentFps = -1f;
+        mCurrentTaskId = -1;
+        if (mTaskFpsCallback == null) return;
 
+        TaskFpsCallback callback = mTaskFpsCallback;
+        mTaskFpsCallback = null;
         try {
-            mWindowManager.unregisterTaskFpsCallback(mTaskFpsCallback);
-        } catch (Exception e) {
+            mWindowManager.unregisterTaskFpsCallback(callback);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Failed to unregister FPS callback", e);
         }
-        mCallbackRegistered = false;
     }
 
     public float getFps() {
@@ -142,64 +153,19 @@ public class GameBarFpsMeter {
     private final Runnable mTaskCheckRunnable = new Runnable() {
         @Override
         public void run() {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !mStarted) return;
-
-            int newTaskId = getFocusedTaskId();
-            if (newTaskId > 0 && newTaskId != mCurrentTaskId) {
-                reinitCallback();
-            } else if (System.currentTimeMillis() - mLastFpsUpdateTime > STALENESS_THRESHOLD_MS) {
-                reinitCallback();
-            }
-
-            if (mStarted) {
-                mHandler.postDelayed(this, TASK_CHECK_INTERVAL_MS);
-            }
-        }
-    };
-
-    private int getFocusedTaskId() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            return -1;
-        }
-        try {
-            Class<?> atmClass = Class.forName("android.app.ActivityTaskManager");
-            Method getServiceMethod = atmClass.getDeclaredMethod("getService");
-            Object atmService = getServiceMethod.invoke(null);
-            Method getFocusedRootTaskInfoMethod = atmService.getClass().getMethod("getFocusedRootTaskInfo");
-            Object taskInfo = getFocusedRootTaskInfoMethod.invoke(atmService);
-            if (taskInfo != null) {
-                try {
-                    Field taskIdField = taskInfo.getClass().getField("taskId");
-                    return taskIdField.getInt(taskInfo);
-                } catch (NoSuchFieldException nsfe) {
-                    try {
-                        Field taskIdField = taskInfo.getClass().getField("mTaskId");
-                        return taskIdField.getInt(taskInfo);
-                    } catch (NoSuchFieldException nsfe2) {
-                    }
-                }
-            }
-        } catch (Exception e) {
-        }
-        return -1;
-    }
-
-    private void reinitCallback() {
-        if (!mStarted) return;
-
-        mHandler.removeCallbacks(mTaskCheckRunnable);
-        mHandler.removeCallbacks(mRestartRunnable);
-        unregisterCallback();
-        mHandler.postDelayed(mRestartRunnable, RESTART_DELAY_MS);
-    }
-
-    private final Runnable mRestartRunnable = new Runnable() {
-        @Override
-        public void run() {
-            // A delayed restart must not revive a meter that was stopped
-            // (overlay hidden or the legacy method selected) in the meantime.
             if (!mStarted) return;
-            start();
+
+            // The leaf task, as a split screen root task would include both apps.
+            ActivityManager.RunningTaskInfo task =
+                    ForegroundAppDetector.getForegroundTask(mContext);
+            int taskId = task != null ? task.taskId : -1;
+            boolean stale = SystemClock.uptimeMillis() - mLastFpsUpdateTime
+                    > GameBar.getUpdateIntervalMs(mPrefs) + STALENESS_MARGIN_MS;
+            if (stale || (taskId > 0 && taskId != mCurrentTaskId)) {
+                unregisterCallback();
+                if (taskId > 0) registerCallback(taskId);
+            }
+            mHandler.postDelayed(this, TASK_CHECK_INTERVAL_MS);
         }
     };
 }

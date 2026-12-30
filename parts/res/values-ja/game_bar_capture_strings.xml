@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: The LineageOS Project
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <string name="game_bar_capture_locked">記録するには端末のロックを解除してください</string>
+    <string name="game_bar_capture_start_failed">記録を開始できませんでした</string>
+    <string name="game_bar_capture_storage_stopped">保存に失敗したため記録を停止しました</string>
+    <string name="game_bar_capture_export_empty">書き出す記録がありません</string>
+    <string name="game_bar_capture_export_failed">記録を書き出せませんでした</string>
+    <string name="game_bar_capture_unexported_hint">ゲームバーの設定で前の記録を書き出すか、破棄してください</string>
+    <string name="game_bar_capture_discard_title">前の記録を破棄しますか？</string>
+    <string name="game_bar_capture_discard_message">記録を開始すると、書き出していない前の記録が削除されます。</string>
+    <string name="game_bar_capture_discard_confirm">破棄して開始</string>
+</resources>

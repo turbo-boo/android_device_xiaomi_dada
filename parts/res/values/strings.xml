@@ -79,9 +79,9 @@
     <string name="game_bar_cpu_usage_enable_title">CPU Usage</string>
     <string name="game_bar_cpu_usage_enable_summary">Show current CPU usage percentage</string>
     <string name="game_bar_cpu_clock_enable_title">CPU Clock Speeds</string>
-    <string name="game_bar_cpu_clock_enable_summary">Show current CPU clock speeds for each core</string>
+    <string name="game_bar_cpu_clock_enable_summary">Show current CPU clock speeds for each core group</string>
     <string name="game_bar_cpu_temp_enable_title">CPU Temperature</string>
-    <string name="game_bar_cpu_temp_enable_summary">Show CPU temperature (thermal_zone0)</string>
+    <string name="game_bar_cpu_temp_enable_summary">Show CPU temperature</string>
     <string name="game_bar_ram_enable_title">RAM Usage</string>
     <string name="game_bar_ram_enable_summary">Show current RAM usage in MB</string>
     <string name="game_bar_gpu_usage_enable_title">GPU Usage</string>
@@ -142,7 +142,7 @@
     <string name="game_bar_capture_export_summary">Save the captured FPS and performance data as a CSV file</string>
     <string name="game_bar_capture_stopped">Capture Stopped</string>
     <string name="game_bar_capture_started">Capture Started</string>
-    <string name="game_bar_capture_exported">Exported log data to file</string>
+    <string name="game_bar_capture_exported">Exported log data to %1$s</string>
     <!-- Auto Enable -->
     <string name="game_bar_auto_enable_title">Auto Enable GameBar</string>
     <string name="game_bar_auto_enable_switch_title">Auto-Enable GameBar for Selected Apps</string>

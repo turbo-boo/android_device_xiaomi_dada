@@ -26,47 +26,42 @@ public class GameBarGpuInfo {
     private static final String GPU_CLOCK_PATH = "/sys/class/kgsl/kgsl-3d0/gpuclk";
     private static final String GPU_TEMP_PATH  = "/sys/class/kgsl/kgsl-3d0/temp";
 
-    public static String getGpuUsage() {
+    /** Busy percentage, or -1. */
+    public static int getGpuUsage() {
         String line = readLine(GPU_USAGE_PATH);
         if (line == null) {
-            return "N/A";
+            return -1;
         }
-        line = line.replace("%", "").trim();
         try {
-            int val = Integer.parseInt(line);
-            return String.valueOf(val);
+            return Integer.parseInt(line.replace("%", "").trim());
         } catch (NumberFormatException e) {
-            return "N/A";
+            return -1;
         }
     }
 
-    public static String getGpuClock() {
+    /** Frequency in MHz, or -1. */
+    public static int getGpuClock() {
         String line = readLine(GPU_CLOCK_PATH);
         if (line == null) {
-            return "N/A";
+            return -1;
         }
-        line = line.trim();
         try {
-            long hz = Long.parseLong(line);
-            long mhz = hz / 1_000_000;
-            return String.valueOf(mhz);
+            return (int) (Long.parseLong(line.trim()) / 1_000_000);
         } catch (NumberFormatException e) {
-            return "N/A";
+            return -1;
         }
     }
 
-    public static String getGpuTemp() {
+    /** Temperature in degrees Celsius, or NaN. */
+    public static float getGpuTemp() {
         String line = readLine(GPU_TEMP_PATH);
         if (line == null) {
-            return "N/A";
+            return Float.NaN;
         }
-        line = line.trim();
         try {
-            float raw = Float.parseFloat(line);
-            float c   = raw / 1000f;
-            return String.format("%.1f", c);
+            return Float.parseFloat(line.trim()) / 1000f;
         } catch (NumberFormatException e) {
-            return "N/A";
+            return Float.NaN;
         }
     }
 

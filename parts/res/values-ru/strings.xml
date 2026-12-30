@@ -78,9 +78,9 @@
     <string name="game_bar_cpu_usage_enable_title">Загрузка ЦП</string>
     <string name="game_bar_cpu_usage_enable_summary">Показывать процент загрузки центрального процессора</string>
     <string name="game_bar_cpu_clock_enable_title">Частота ЦП</string>
-    <string name="game_bar_cpu_clock_enable_summary">Показывать текущую частоту каждого ядра ЦП</string>
+    <string name="game_bar_cpu_clock_enable_summary">Показывать текущую частоту каждой группы ядер ЦП</string>
     <string name="game_bar_cpu_temp_enable_title">Температура ЦП</string>
-    <string name="game_bar_cpu_temp_enable_summary">Показывать температуру ЦП (thermal_zone0)</string>
+    <string name="game_bar_cpu_temp_enable_summary">Показывать температуру ЦП</string>
     <string name="game_bar_ram_enable_title">Использование ОЗУ</string>
     <string name="game_bar_ram_enable_summary">Показывать использование оперативной памяти в МБ</string>
     <string name="game_bar_gpu_usage_enable_title">Загрузка ГП</string>
@@ -139,7 +139,7 @@
     <string name="game_bar_capture_export_summary">Сохранить собранные данные в формате CSV</string>
     <string name="game_bar_capture_stopped">Запись остановлена</string>
     <string name="game_bar_capture_started">Запись начата</string>
-    <string name="game_bar_capture_exported">Лог экспортирован в файл</string>
+    <string name="game_bar_capture_exported">Журнал сохранён в %1$s</string>
 
     <string name="game_bar_auto_enable_title">Автоматическое включение</string>
     <string name="game_bar_auto_enable_switch_title">Включать для выбранных приложений</string>

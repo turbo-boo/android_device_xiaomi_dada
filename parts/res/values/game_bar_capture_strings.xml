@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: The LineageOS Project
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <string name="game_bar_capture_locked">Unlock the device before capturing</string>
+    <string name="game_bar_capture_start_failed">Couldn\'t start capture</string>
+    <string name="game_bar_capture_storage_stopped">Capture stopped because the log could not be saved</string>
+    <string name="game_bar_capture_export_empty">No captured data to export</string>
+    <string name="game_bar_capture_export_failed">Couldn\'t export the log</string>
+    <string name="game_bar_capture_unexported_hint">Export or discard the previous capture in GameBar settings</string>
+    <string name="game_bar_capture_discard_title">Discard previous capture?</string>
+    <string name="game_bar_capture_discard_message">The previous capture hasn\'t been exported. Starting a new one deletes it.</string>
+    <string name="game_bar_capture_discard_confirm">Discard and start</string>
+</resources>

@@ -16,61 +16,132 @@
 
 package org.lineageos.settings.gamebar;
 
+import android.content.Context;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.Process;
+import android.os.UserManager;
+import android.util.Log;
+import android.widget.Toast;
 
-import java.io.BufferedWriter;
+import org.lineageos.settings.R;
+
 import java.io.File;
-import java.io.FileWriter;
 import java.io.IOException;
-import java.text.SimpleDateFormat;
-import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
-import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
 
+/**
+ * The GameBar performance log. All methods must be called on the main thread.
+ *
+ * Capture needs the user to be unlocked: the recording is kept in credential-encrypted
+ * storage until it is exported and then replaced, or discarded.
+ */
 public class GameDataExport {
 
+    private static final String TAG = "GameDataExport";
+
     private static GameDataExport sInstance;
-    public static synchronized GameDataExport getInstance() {
+
+    public static synchronized GameDataExport getInstance(Context context) {
         if (sInstance == null) {
-            sInstance = new GameDataExport();
+            sInstance = new GameDataExport(context.getApplicationContext());
         }
         return sInstance;
     }
 
-    private boolean mCapturing = false;
+    private final Context mContext;
+    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    private final List<Runnable> mStateListeners = new CopyOnWriteArrayList<>();
+    private CaptureRecorder mRecorder;
 
-    private final List<String[]> mStatsRows = new ArrayList<>();
+    private final CaptureRecorder.Listener mRecorderListener = new CaptureRecorder.Listener() {
+        @Override
+        public void onStateChanged() {
+            mMainHandler.post(() -> mStateListeners.forEach(Runnable::run));
+        }
 
-    private static final String[] CSV_HEADER = {
-            "DateTime",
-            "PackageName",
-            "FPS",
-            "Battery_Temp",
-            "CPU_Usage",
-            "CPU_Temp",
-            "GPU_Usage",
-            "GPU_Clock",
-            "GPU_Temp"
+        @Override
+        public void onStorageFailure() {
+            showToast(mContext.getString(R.string.game_bar_capture_storage_stopped));
+        }
+
+        @Override
+        public void onError(String message, IOException e) {
+            Log.w(TAG, message, e);
+        }
     };
 
-    private GameDataExport() {
+    private GameDataExport(Context context) {
+        mContext = context;
     }
 
-    public void startCapture() {
-        mCapturing = true;
-        mStatsRows.clear();
-        mStatsRows.add(CSV_HEADER);
-    }
-
-    public void stopCapture() {
-        mCapturing = false;
+    /** Null until the user has unlocked. */
+    private CaptureRecorder recorder() {
+        if (mRecorder == null && mContext.getSystemService(UserManager.class).isUserUnlocked()) {
+            HandlerThread thread =
+                    new HandlerThread("GameBarCapture", Process.THREAD_PRIORITY_BACKGROUND);
+            thread.start();
+            File dir = new File(
+                    mContext.createCredentialProtectedStorageContext().getFilesDir(),
+                    "gamebar_capture");
+            mRecorder = new CaptureRecorder(
+                    dir, new Handler(thread.getLooper())::post, mRecorderListener);
+        }
+        return mRecorder;
     }
 
     public boolean isCapturing() {
-        return mCapturing;
+        return mRecorder != null && mRecorder.isCapturing();
     }
 
+    /** Whether there is anything to export, including an already exported recording. */
+    public boolean hasData() {
+        CaptureRecorder recorder = recorder();
+        return recorder != null && recorder.hasData();
+    }
+
+    /** Whether starting would require {@link #discard()} or an export first. */
+    public boolean hasUnexportedData() {
+        CaptureRecorder recorder = recorder();
+        return recorder != null && recorder.hasUnexportedData();
+    }
+
+    /**
+     * Starts a new recording, replacing an exported one. Returns false if already capturing, if
+     * there is unexported data, or after telling the user why capture can't start.
+     */
+    public boolean startCapture() {
+        CaptureRecorder recorder = recorder();
+        if (recorder == null) {
+            showToast(mContext.getString(R.string.game_bar_capture_locked));
+            return false;
+        }
+        try {
+            return recorder.start();
+        } catch (IOException e) {
+            Log.w(TAG, "Cannot start capture", e);
+            showToast(mContext.getString(R.string.game_bar_capture_start_failed));
+            return false;
+        }
+    }
+
+    public void stopCapture() {
+        if (mRecorder != null) mRecorder.stop();
+    }
+
+    /** Deletes a stopped recording, after the user has confirmed it. */
+    public void discard() {
+        CaptureRecorder recorder = recorder();
+        if (recorder != null) recorder.discard();
+    }
+
+    /**
+     * Records one sample. Values are saved as given, so numbers must be formatted with
+     * {@link java.util.Locale#ROOT}; "N/A" marks a missing value.
+     */
     public void addOverlayData(String dateTime,
                                String packageName,
                                String fps,
@@ -80,53 +151,45 @@ public class GameDataExport {
                                String gpuUsage,
                                String gpuClock,
                                String gpuTemp) {
-        if (!mCapturing) return;
+        if (mRecorder == null) return;
 
-        String[] row = {
-                dateTime,
-                packageName,
-                fps,
-                batteryTemp,
-                cpuUsage,
-                cpuTemp,
-                gpuUsage,
-                gpuClock,
-                gpuTemp
-        };
-        mStatsRows.add(row);
+        mRecorder.add(dateTime, packageName, fps, batteryTemp, cpuUsage, cpuTemp, gpuUsage,
+                gpuClock, gpuTemp);
     }
 
-    public void exportDataToCsv() {
-        if (mStatsRows.size() <= 1) {
+    /** Exports in the background to shared storage and reports the outcome to the user. */
+    public void export() {
+        CaptureRecorder recorder = recorder();
+        if (recorder == null) {
+            showToast(mContext.getString(R.string.game_bar_capture_export_failed));
             return;
         }
-        String timeStamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(new Date());
-        File outFile = new File(Environment.getExternalStorageDirectory(), "GameBar_log_" + timeStamp + ".csv");
-
-        BufferedWriter bw = null;
-        try {
-            bw = new BufferedWriter(new FileWriter(outFile, true));
-            for (String[] row : mStatsRows) {
-                bw.write(toCsvLine(row));
-                bw.newLine();
+        recorder.export(Environment.getExternalStorageDirectory(), (status, file) -> {
+            switch (status) {
+                case SUCCESS:
+                    showToast(mContext.getString(
+                            R.string.game_bar_capture_exported, file.getPath()));
+                    break;
+                case EMPTY:
+                    showToast(mContext.getString(R.string.game_bar_capture_export_empty));
+                    break;
+                case FAILED:
+                    showToast(mContext.getString(R.string.game_bar_capture_export_failed));
+                    break;
             }
-            bw.flush();
-        } catch (IOException ignored) {
-        } finally {
-            if (bw != null) {
-                try { bw.close(); } catch (IOException ignored) {}
-            }
-        }
+        });
     }
 
-    private String toCsvLine(String[] columns) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < columns.length; i++) {
-            sb.append(columns[i]);
-            if (i < columns.length - 1) {
-                sb.append(",");
-            }
-        }
-        return sb.toString();
+    /** {@code listener} runs on the main thread when capture or the recording changes. */
+    public void addStateListener(Runnable listener) {
+        mStateListeners.add(listener);
+    }
+
+    public void removeStateListener(Runnable listener) {
+        mStateListeners.remove(listener);
+    }
+
+    private void showToast(String message) {
+        mMainHandler.post(() -> Toast.makeText(mContext, message, Toast.LENGTH_LONG).show());
     }
 }

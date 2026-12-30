@@ -20,22 +20,48 @@ import java.io.BufferedReader;
 import java.io.FileReader;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 
 public class GameBarCpuInfo {
 
+    private static final String CPUFREQ_DIR = "/sys/devices/system/cpu/cpufreq";
+
     private static long sPrevIdle = -1;
     private static long sPrevTotal = -1;
 
     private static String sCpuTempPath;
+    private static List<CpuPolicy> sPolicies;
 
-    public static String getCpuUsage() {
+    private static final class CpuPolicy {
+        final String path;
+        final List<Integer> cpus;
+
+        CpuPolicy(String path, List<Integer> cpus) {
+            this.path = path;
+            this.cpus = cpus;
+        }
+    }
+
+    /** Cores sharing a frequency; {@code mhz} is -1 if unknown. */
+    public static final class CoreFreq {
+        final String cores;
+        final boolean online;
+        final int mhz;
+
+        CoreFreq(String cores, boolean online, int mhz) {
+            this.cores = cores;
+            this.online = online;
+            this.mhz = mhz;
+        }
+    }
+
+    /** Busy percentage since the previous call, or -1 without a previous call to compare with. */
+    public static int getCpuUsage() {
         String line = readLine("/proc/stat");
-        if (line == null || !line.startsWith("cpu ")) return "N/A";
+        if (line == null || !line.startsWith("cpu ")) return -1;
         String[] parts = line.split("\\s+");
-        if (parts.length < 8) return "N/A";
+        if (parts.length < 8) return -1;
 
         try {
             long user    = Long.parseLong(parts[1]);
@@ -55,62 +81,107 @@ public class GameBarCpuInfo {
                 long usage = 100 * (diffTotal - diffIdle) / diffTotal;
                 sPrevTotal = total;
                 sPrevIdle  = idle;
-                return String.valueOf(usage);
+                return (int) usage;
             } else {
 
                 sPrevTotal = total;
                 sPrevIdle  = idle;
-                return "N/A";
+                return -1;
             }
         } catch (NumberFormatException e) {
-            return "N/A";
+            return -1;
         }
     }
 
-    public static List<String> getCpuFrequencies() {
-        List<String> result = new ArrayList<>();
-        String cpuDirPath = "/sys/devices/system/cpu/";
-        java.io.File cpuDir = new java.io.File(cpuDirPath);
-        java.io.File[] files = cpuDir.listFiles((dir, name) -> name.matches("cpu\\d+"));
-        if (files == null || files.length == 0) {
-            return result;
-        }
+    public static void resetCpuUsage() {
+        sPrevTotal = -1;
+        sPrevIdle = -1;
+    }
 
-        List<java.io.File> cpuFolders = new ArrayList<>();
-        Collections.addAll(cpuFolders, files);
-        cpuFolders.sort(Comparator.comparingInt(GameBarCpuInfo::extractCpuNumber));
-
-        for (java.io.File cpu : cpuFolders) {
-            String freqPath = cpu.getAbsolutePath() + "/cpufreq/scaling_cur_freq";
-            String freqStr = readLine(freqPath);
-            if (freqStr != null && !freqStr.isEmpty()) {
-                try {
-                    int khz = Integer.parseInt(freqStr.trim());
-                    int mhz = khz / 1000;
-                    result.add(cpu.getName() + ": " + mhz + " MHz");
-                } catch (NumberFormatException e) {
-                    result.add(cpu.getName() + ": N/A");
-                }
-            } else {
-                result.add(cpu.getName() + ": offline or frequency not available");
+    /** One entry per cpufreq policy, plus one for any of its cores that are offline. */
+    public static List<CoreFreq> getCpuFrequencies() {
+        List<CoreFreq> result = new ArrayList<>();
+        for (CpuPolicy policy : getPolicies()) {
+            List<Integer> online = readCpuList(policy.path + "/affected_cpus");
+            List<Integer> offline = new ArrayList<>(policy.cpus);
+            offline.removeAll(online);
+            if (!online.isEmpty()) {
+                result.add(new CoreFreq(formatCpuList(online), true,
+                        readMhz(policy.path + "/scaling_cur_freq")));
+            }
+            if (!offline.isEmpty()) {
+                result.add(new CoreFreq(formatCpuList(offline), false, -1));
             }
         }
         return result;
     }
 
-    public static String getCpuTemp() {
+    private static List<CpuPolicy> getPolicies() {
+        if (sPolicies != null) return sPolicies;
+
+        List<CpuPolicy> policies = new ArrayList<>();
+        java.io.File[] dirs = new java.io.File(CPUFREQ_DIR)
+                .listFiles((dir, name) -> name.matches("policy\\d+"));
+        if (dirs != null) {
+            for (java.io.File dir : dirs) {
+                List<Integer> cpus = readCpuList(dir.getPath() + "/related_cpus");
+                if (!cpus.isEmpty()) policies.add(new CpuPolicy(dir.getPath(), cpus));
+            }
+        }
+        policies.sort(Comparator.comparingInt(policy -> policy.cpus.get(0)));
+        if (!policies.isEmpty()) sPolicies = policies;
+        return policies;
+    }
+
+    private static List<Integer> readCpuList(String path) {
+        List<Integer> cpus = new ArrayList<>();
+        String line = readLine(path);
+        if (line == null) return cpus;
+        for (String cpu : line.trim().split("\\s+")) {
+            try {
+                cpus.add(Integer.parseInt(cpu));
+            } catch (NumberFormatException ignored) {}
+        }
+        return cpus;
+    }
+
+    /** Ranges of ascending core numbers, such as "0-3,5". */
+    static String formatCpuList(List<Integer> cpus) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < cpus.size(); i++) {
+            int first = cpus.get(i);
+            int last = first;
+            while (i + 1 < cpus.size() && cpus.get(i + 1) == last + 1) {
+                last = cpus.get(++i);
+            }
+            if (sb.length() > 0) sb.append(',');
+            sb.append(first);
+            if (last != first) sb.append('-').append(last);
+        }
+        return sb.toString();
+    }
+
+    private static int readMhz(String path) {
+        String line = readLine(path);
+        if (line == null) return -1;
+        try {
+            return Integer.parseInt(line.trim()) / 1000;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** CPU temperature in degrees Celsius, or NaN. */
+    public static float getCpuTemp() {
         if (sCpuTempPath == null) {
             sCpuTempPath = findCpuTempPath();
         }
         String line = sCpuTempPath != null ? readLine(sCpuTempPath) : null;
-        if (line == null) return "N/A";
-        line = line.trim();
+        if (line == null) return Float.NaN;
         try {
-            float raw = Float.parseFloat(line);
-            float c   = raw / 1000f;
-            return String.format("%.1f", c);
+            return Float.parseFloat(line.trim()) / 1000f;
         } catch (NumberFormatException e) {
-            return "N/A";
+            return Float.NaN;
         }
     }
 
@@ -138,15 +209,6 @@ public class GameBarCpuInfo {
             }
         }
         return fallback;
-    }
-
-    private static int extractCpuNumber(java.io.File cpuFolder) {
-        String name = cpuFolder.getName().replace("cpu", "");
-        try {
-            return Integer.parseInt(name);
-        } catch (NumberFormatException e) {
-            return -1;
-        }
     }
 
     private static String readLine(String path) {
