@@ -534,6 +534,10 @@
          @see https://www.w3.org/TR/SVG/paths.html#PathData
          -->
     <string name="config_mainBuiltInDisplayCutout" translatable="false">M 0,0 H -34 V 140 H 34 V 0 H 0 Z</string>
+    <string-array name="config_fontManagerServiceCerts" translatable="false">
+        <item>/product/etc/security/fsverity/gms_fsverity_cert.der</item>
+    </string-array>
+
     <!-- Package providing system-wide audio intelligence, including Live Caption permissions. -->
     <string name="config_systemAudioIntelligence" translatable="false">com.google.android.as</string>
     <!-- Component providing system-wide Live Caption transcription. -->
