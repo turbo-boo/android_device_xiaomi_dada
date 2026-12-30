@@ -163,8 +163,7 @@ public class CustomSeekBarPreference extends Preference implements SeekBar.OnSee
         mMinusImageView = (ImageView) holder.findViewById(R.id.minus);
         mPlusImageView = (ImageView) holder.findViewById(R.id.plus);
 
-        updateValueViews();
-
+        mSeekBar.setContentDescription(getContext().getString(R.string.saturation_title));
         mSeekBar.setOnSeekBarChangeListener(this);
         mResetImageView.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -206,6 +205,7 @@ public class CustomSeekBarPreference extends Preference implements SeekBar.OnSee
                 return true;
             }
         });
+        updateValueViews();
     }
 
     protected int getLimitedValue(int v) {
@@ -249,6 +249,7 @@ public class CustomSeekBarPreference extends Preference implements SeekBar.OnSee
                 mResetImageView.setVisibility(View.VISIBLE);
         }
         if (mMinusImageView != null) {
+            mMinusImageView.setEnabled(isEnabled() && mValue != mMinValue && !mTrackingTouch);
             if (mValue == mMinValue || mTrackingTouch) {
                 mMinusImageView.setClickable(false);
                 mMinusImageView.setColorFilter(getContext().getColor(R.color.disabled_text_color),
@@ -259,6 +260,7 @@ public class CustomSeekBarPreference extends Preference implements SeekBar.OnSee
             }
         }
         if (mPlusImageView != null) {
+            mPlusImageView.setEnabled(isEnabled() && mValue != mMaxValue && !mTrackingTouch);
             if (mValue == mMaxValue || mTrackingTouch) {
                 mPlusImageView.setClickable(false);
                 mPlusImageView.setColorFilter(getContext().getColor(R.color.disabled_text_color), PorterDuff.Mode.MULTIPLY);

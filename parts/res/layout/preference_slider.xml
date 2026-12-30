@@ -46,9 +46,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_toEndOf="@android:id/icon_frame"
-        android:ellipsize="marquee"
-        android:fadingEdge="horizontal"
-        android:singleLine="true"
+        android:singleLine="false"
         android:textAppearance="?android:attr/textAppearanceListItem"
         android:textColor="?android:attr/textColorPrimary" />
 
@@ -56,9 +54,10 @@
         android:id="@android:id/summary"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:breakStrategy="balanced"
+        android:lineBreakWordStyle="phrase"
         android:layout_below="@android:id/title"
         android:layout_toEndOf="@android:id/icon_frame"
-        android:maxLines="4"
         android:paddingTop="8dp"
         android:paddingBottom="5dp"
         android:textAppearance="?android:attr/textAppearanceListItemSecondary"

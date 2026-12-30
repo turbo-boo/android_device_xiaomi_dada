@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <string name="custom_seekbar_value">値: <xliff:g id="v">%s</xliff:g></string>
+    <string name="custom_seekbar_default_value">デフォルト</string>
+    <string name="custom_seekbar_default_value_to_set">デフォルト値: <xliff:g id="v">%s</xliff:g>\n長押しでリセットします</string>
+    <string name="custom_seekbar_default_value_is_set">デフォルト値に戻しました</string>
+    <string name="custom_seekbar_reset">デフォルト値を表示します。長押しでリセットします。</string>
+    <string name="custom_seekbar_decrease">彩度を下げる</string>
+    <string name="custom_seekbar_increase">彩度を上げる</string>
+</resources>

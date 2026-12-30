@@ -52,34 +52,32 @@
             android:maxLines="10"
             android:ellipsize="end" />
 
-        <RelativeLayout
+        <LinearLayout
             android:id="@+id/value_frame"
-            android:layout_width="wrap_content"
+            android:gravity="center_vertical"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_below="@android:id/summary"
             android:layout_alignStart="@android:id/title" >
 
             <TextView
                 android:id="@+id/value"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
+                android:layout_weight="1"
                 android:layout_height="wrap_content"
-                android:layout_alignParentStart="true"
-                android:layout_centerVertical="true"
                 android:textAppearance="?android:attr/textAppearanceListItemSecondary"
-                android:textColor="?android:attr/textColorSecondary"
-                android:maxLines="1"
-                android:ellipsize="end" />
+                android:textColor="?android:attr/textColorSecondary" />
 
             <ImageView
                 android:id="@+id/reset"
                 android:src="@drawable/ic_custom_seekbar_reset"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
-                android:layout_toEndOf="@id/value"
-                android:layout_centerVertical="true" />
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:focusable="true"
+                android:contentDescription="@string/custom_seekbar_reset" />
 
-        </RelativeLayout>
+        </LinearLayout>
 
         <RelativeLayout
             android:id="@+id/seekbar_frame"
@@ -91,16 +89,22 @@
             <ImageView
                 android:id="@+id/minus"
                 android:src="@drawable/ic_custom_seekbar_minus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:focusable="true"
+                android:contentDescription="@string/custom_seekbar_decrease"
                 android:layout_alignParentStart="true"
                 android:layout_centerVertical="true" />
 
             <ImageView
                 android:id="@+id/plus"
                 android:src="@drawable/ic_custom_seekbar_plus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:focusable="true"
+                android:contentDescription="@string/custom_seekbar_increase"
                 android:layout_alignParentEnd="true"
                 android:layout_centerVertical="true" />
 

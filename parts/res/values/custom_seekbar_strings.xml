@@ -4,4 +4,7 @@
   <string name="custom_seekbar_default_value">by default</string>
   <string name="custom_seekbar_default_value_to_set">Default value: <xliff:g id="v">%s</xliff:g>\nLong tap to set</string>
   <string name="custom_seekbar_default_value_is_set">Default value is set</string>
+  <string name="custom_seekbar_reset">Show default value. Touch and hold to reset.</string>
+  <string name="custom_seekbar_decrease">Decrease saturation</string>
+  <string name="custom_seekbar_increase">Increase saturation</string>
 </resources>
