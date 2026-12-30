@@ -91,6 +91,35 @@ def camera_stock_executable_fixup():
     return fixup
 
 
+def apply_charging_tuning(config, replacements):
+    lines = config.splitlines(keepends=True)
+    sections = [[]]
+    for i, line in enumerate(lines):
+        if line.startswith('['):
+            sections.append([])
+        sections[-1].append(i)
+
+    # All eight lines must be stock, or all tuned, within one section.
+    found = []
+    for section in sections:
+        for values in (list(replacements), list(replacements.values())):
+            matches = [
+                [i for i in section if lines[i].rstrip() == value]
+                for value in values
+            ]
+            if all(len(match) == 1 for match in matches):
+                found.append((values, matches))
+
+    if len(found) != 1:
+        raise ValueError('Unexpected thermal charging contents')
+
+    values, matches = found[0]
+    for value, tuned, (i,) in zip(values, replacements.values(), matches):
+        lines[i] = tuned + lines[i][len(value) :]
+
+    return ''.join(lines)
+
+
 def tune_thermal_charging(ctx, file, file_path, *args, tmp_dir=None, **kwargs):
     assert tmp_dir is not None
 
@@ -171,10 +200,7 @@ def tune_thermal_charging(ctx, file, file_path, *args, tmp_dir=None, **kwargs):
         ),
     }
 
-    for old, new in replacements.items():
-        if config.count(old) != 1:
-            raise ValueError(f'Unexpected thermal charging contents: {old}')
-        config = config.replace(old, new)
+    config = apply_charging_tuning(config, replacements)
 
     with open(decrypted_path, 'w', encoding='utf-8', newline='') as thermal_file:
         thermal_file.write(config)
