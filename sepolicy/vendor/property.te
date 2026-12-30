@@ -1,0 +1,4 @@
+vendor_restricted_prop(vendor_ltpo_status_prop)
+
+set_prop(hal_graphics_composer_default, vendor_ltpo_status_prop)
+get_prop(surfaceflinger, vendor_ltpo_status_prop)
