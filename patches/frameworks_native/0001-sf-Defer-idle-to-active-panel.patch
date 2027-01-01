@@ -1,0 +1,41 @@
+From: turbo-boo <59400127+turbo-boo@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 09:52:54 +0900
+Subject: [PATCH] sf: Defer idle to an active internal panel
+
+---
+diff --git a/services/surfaceflinger/Scheduler/Scheduler.cpp b/services/surfaceflinger/Scheduler/Scheduler.cpp
+index 18e6fcc..a41d5c9 100644
+--- a/services/surfaceflinger/Scheduler/Scheduler.cpp
++++ b/services/surfaceflinger/Scheduler/Scheduler.cpp
+@@ -59,6 +59,11 @@
+ 
+ namespace android::scheduler {
+ 
++static bool panelHandlesIdle(ui::DisplayConnectionType connectionType) {
++    return connectionType == ui::DisplayConnectionType::Internal &&
++            base::GetBoolProperty("vendor.display.ltpo_active", false);
++}
++
+ Scheduler::Scheduler(ICompositor& compositor, ISchedulerCallback& callback, FeatureFlags features,
+                      surfaceflinger::Factory& factory, Fps activeRefreshRate, TimeStats& timeStats)
+       : android::impl::MessageQueue(compositor),
+@@ -163,7 +168,8 @@ void Scheduler::initializeIdleTimer(PhysicalDisplayId displayId) {
+                                       idleTimerCallback(displayId, TimerState::Reset);
+                                   },
+                           .onExpired =
+-                                  [this, displayId] {
++                                  [this, displayId, type = displayOpt->get().connectionType] {
++                                      if (panelHandlesIdle(type)) return;
+                                       idleTimerCallback(displayId, TimerState::Expired);
+                                   }},
+              .kernel = {.onReset =
+@@ -1370,7 +1376,8 @@ std::shared_ptr<VsyncSchedule> Scheduler::promotePacesetterDisplayLocked(
+                                               idleTimerCallback(*pacesetterId, TimerState::Reset);
+                                           },
+                                   .onExpired =
+-                                          [this, pacesetterId] {
++                                          [this, pacesetterId, type = pacesetter.connectionType] {
++                                              if (panelHandlesIdle(type)) return;
+                                               idleTimerCallback(*pacesetterId, TimerState::Expired);
+                                           }},
+                      .kernel = {.onReset =
