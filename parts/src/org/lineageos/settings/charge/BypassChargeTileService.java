@@ -22,8 +22,11 @@ import android.service.quicksettings.TileService;
 import org.lineageos.settings.PartsApplication;
 import org.lineageos.settings.R;
 
+import java.util.concurrent.CompletableFuture;
+
 public class BypassChargeTileService extends TileService implements ChargeUtils.Listener {
     private ChargeUtils mCharging;
+    private CompletableFuture<ChargeUtils.Vote> mFirstVote;
     private ChargeUtils.Vote mVote;
 
     @Override
@@ -31,7 +34,7 @@ public class BypassChargeTileService extends TileService implements ChargeUtils.
         super.onStartListening();
         mCharging = PartsApplication.charging(this);
         if (mCharging != null) {
-            mCharging.listen(this);
+            mFirstVote = mCharging.listen(this);
         } else {
             onVoteChanged(ChargeUtils.Vote.UNSUPPORTED);
         }
@@ -47,7 +50,11 @@ public class BypassChargeTileService extends TileService implements ChargeUtils.
     @Override
     public void onClick() {
         super.onClick();
-        if (mCharging != null && mVote != null && mVote.connection >= 0) {
+        if (mCharging == null) return;
+        // Submit at once: listening may end before the first vote is shown.
+        if (mVote == null) {
+            mCharging.request(mFirstVote, true);
+        } else if (mVote.connection >= 0) {
             mCharging.request(mVote, true);
         }
     }

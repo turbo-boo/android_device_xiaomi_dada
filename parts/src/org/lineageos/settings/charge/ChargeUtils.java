@@ -39,6 +39,7 @@ import org.lineageos.settings.utils.FileUtils;
 import java.io.BufferedReader;
 import java.io.FileReader;
 import java.io.IOException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
@@ -122,18 +123,22 @@ public final class ChargeUtils {
         }
     }
 
-    void listen(Listener listener) {
+    CompletableFuture<Vote> listen(Listener listener) {
         mListeners.add(listener);
-        refresh();
+        return refresh();
     }
 
     void stopListening(Listener listener) {
         mListeners.remove(listener);
     }
 
-    void refresh() {
+    CompletableFuture<Vote> refresh() {
         int releaseId = mReleaseId;
-        mWorker.execute(() -> publish(readVote(), releaseId, null));
+        return CompletableFuture.supplyAsync(() -> {
+            Vote vote = readVote();
+            publish(vote, releaseId, null);
+            return vote;
+        }, mWorker);
     }
 
     private void publish(Vote vote, int releaseId, String error) {
@@ -174,11 +179,17 @@ public final class ChargeUtils {
     }
 
     void request(Vote observed, boolean toggle) {
+        request(CompletableFuture.completedFuture(observed), toggle);
+    }
+
+    // A pending read must have been queued on the worker before this request.
+    void request(CompletableFuture<Vote> observed, boolean toggle) {
         int releaseId = mReleaseId;
         mWorker.execute(() -> {
-            if (releaseId != mReleaseId) return;
+            Vote seen = observed.join();
+            if (releaseId != mReleaseId || seen.connection < 0) return;
             Vote current = readVote();
-            if (current.connection < 0 || current.connection != observed.connection) {
+            if (current.connection != seen.connection) {
                 publish(current, releaseId, mContext.getString(R.string.charge_bypass_changed));
                 return;
             }
