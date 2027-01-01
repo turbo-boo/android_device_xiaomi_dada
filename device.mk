@@ -20,7 +20,8 @@ $(call inherit-product, device/xiaomi/dada-miuicamera/device.mk)
 PRODUCT_PACKAGES += \
     XiaomiParts
 
-# Keep the China modem inside vendor, outside the A/B radio image list.
+# Keep the regional modems inside vendor, outside the A/B radio image list.
+PRODUCT_PACKAGES += dada_modemfirmware_gl
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/init.dada.modem.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.dada.modem.rc \
     vendor/xiaomi/dada-firmware/cn/modemfirmware.img:$(TARGET_COPY_OUT_VENDOR)/firmware/modemfirmware-cn.img
