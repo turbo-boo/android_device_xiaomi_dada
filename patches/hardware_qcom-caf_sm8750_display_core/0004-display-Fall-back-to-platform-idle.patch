@@ -1,0 +1,159 @@
+From: turbo-boo <59400127+turbo-boo@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 09:52:54 +0900
+Subject: [PATCH] display: Fall back to platform idle and stabilize brightness changes
+
+---
+diff --git a/sdm/libs/core/display_builtin.cpp b/sdm/libs/core/display_builtin.cpp
+--- a/sdm/libs/core/display_builtin.cpp
++++ b/sdm/libs/core/display_builtin.cpp
+@@ -414,7 +414,9 @@
+   enable_brightness_drm_prop_ = (value == 1);
+   value = 0;
+   Debug::GetProperty(DISPLAY_PROP("ltpo_fps"), &value);
+-  ltpo_enabled_ = value > 0 && client_ctx_.hw_panel_info.is_primary_panel &&
++  int disabled = 0;
++  Debug::GetProperty(PERSIST_DISPLAY_PROP("disable_ltpo"), &disabled);
++  ltpo_enabled_ = value > 0 && !disabled && client_ctx_.hw_panel_info.is_primary_panel &&
+                   client_ctx_.hw_panel_info.mode == kModeCommand;
+ 
+ #ifdef TRUSTED_VM
+@@ -1843,9 +1845,12 @@
+     err = dpu_core_mux_->SetPanelBrightness(level);
+     bool floor_changed = false;
+     if (ltpo_enabled_ && err == kErrorNone) {
+-      // Keep the panel out of deep idle near minimum brightness.
+-      uint8_t floor = brightness <= 0.0f ? 0 : (brightness < 0.05f ? 10 : 1);
+-      floor_changed = ltpo_floor_.exchange(floor) != floor;
++      // Enter deep idle at 6%, leave below 4%. Start conservatively in the dead band.
++      const uint8_t previous = ltpo_floor_.load();
++      const float threshold = previous == 1 ? 0.04f : 0.06f;
++      const uint8_t floor = brightness <= 0.0f ? 0 : (brightness < threshold ? 10 : 1);
++      floor_changed = previous != floor;
++      if (floor_changed) ltpo_floor_.store(floor);
+     }
+     if (enable_brightness_drm_prop_ || floor_changed) {
+       event_handler_->Refresh();
+diff --git a/sdm/libs/dal/hw_device_drm.h b/sdm/libs/dal/hw_device_drm.h
+--- a/sdm/libs/dal/hw_device_drm.h
++++ b/sdm/libs/dal/hw_device_drm.h
+@@ -408,6 +408,8 @@
+  private:
+   void GetCWBCapabilities();
+   LtpoModes ltpo_;
++  void PublishLtpoState(bool active);
++  bool ltpo_published_ = false;
+ 
+   std::string interface_str_ = "DSI";
+   bool autorefresh_ = false;
+diff --git a/sdm/libs/dal/hw_device_drm.cpp b/sdm/libs/dal/hw_device_drm.cpp
+--- a/sdm/libs/dal/hw_device_drm.cpp
++++ b/sdm/libs/dal/hw_device_drm.cpp
+@@ -38,6 +38,7 @@
+ 
+ #include <ctype.h>
+ #include <time.h>
++#include <cutils/properties.h>
+ #include <drm/drm_fourcc.h>
+ #include <drm_lib_loader.h>
+ #include <drm_res_mgr.h>
+@@ -739,6 +740,9 @@
+   int ltpo_fps = 0;
+   if (connector_info_.is_primary && hw_panel_info_.mode == kModeCommand &&
+       Debug::GetProperty(DISPLAY_PROP("ltpo_fps"), &ltpo_fps) == kErrorNone && ltpo_fps > 0) {
++    // Clear stale state after a composer restart, even if mode discovery fails.
++    ltpo_published_ = property_get_bool(DISPLAY_PROP("ltpo_active"), false);
++    PublishLtpoState(false);
+     auto blob = sde_drm::GetMiModeBlob(dev_fd_, token_.conn_id);
+     if (blob && blob->data) {
+       std::string_view data(static_cast<const char *>(blob->data), blob->length);
+@@ -780,7 +784,18 @@
+   return kErrorNone;
+ }
+ 
++void HWDeviceDRM::PublishLtpoState(bool active) {
++  if (ltpo_published_ == active) return;
++  if (property_set(DISPLAY_PROP("ltpo_active"), active ? "1" : "0") == 0) {
++    ltpo_published_ = active;
++  } else {
++    DLOGW("Cannot publish LTPO state");
++    ltpo_.Disable();
++  }
++}
++
+ DisplayError HWDeviceDRM::Deinit() {
++  PublishLtpoState(false);
+   DisplayError err = kErrorNone;
+   // first_null_cycle_ = false after the first power-mode NullCommit is completed, or the first
+   // frame commit handled the power transition.
+@@ -1529,6 +1544,7 @@
+ 
+   last_power_mode_ = DRMPowerMode::OFF;
+   ltpo_.Reset();
++  PublishLtpoState(false);
+ 
+   return kErrorNone;
+ }
+@@ -1578,6 +1594,7 @@
+   pending_power_state_ = kPowerStateNone;
+   last_power_mode_ = DRMPowerMode::DOZE;
+   ltpo_.Reset();
++  PublishLtpoState(false);
+ 
+   return kErrorNone;
+ }
+@@ -1632,6 +1649,7 @@
+ 
+   last_power_mode_ = DRMPowerMode::DOZE_SUSPEND;
+   ltpo_.Reset();
++  PublishLtpoState(false);
+ 
+   return kErrorNone;
+ }
+@@ -2320,6 +2338,7 @@
+     DLOGE("failed with error %d for %s", ret, device_name_);
+     DumpHWLayers(hw_layers_info);
+     ltpo_.Fail();
++    PublishLtpoState(false);
+     vrefresh_ = 0;
+     panel_mode_changed_ = 0;
+     seamless_mode_switch_ = false;
+@@ -2441,6 +2460,7 @@
+     DLOGE("%s failed with error %d crtc %d", __FUNCTION__, ret, token_.crtc_id);
+     DumpHWLayers(hw_layers_info);
+     ltpo_.Fail();
++    PublishLtpoState(false);
+     vrefresh_ = 0;
+     panel_mode_changed_ = 0;
+     seamless_mode_switch_ = false;
+@@ -2449,6 +2469,7 @@
+     return kErrorHardware;
+   }
+   ltpo_.Commit();
++  PublishLtpoState(ltpo_.Active());
+   hw_layers_info->common_info->ltpo_can_idle = ltpo_.CanIdle(ltpo_.pending);
+ 
+   DLOGD_IF(kTagDriverConfig, "RELEASE fence: fd: %s", Fence::GetStr(release_fence).c_str());
+diff --git a/sdm/libs/dal/ltpo_modes.h b/sdm/libs/dal/ltpo_modes.h
+--- a/sdm/libs/dal/ltpo_modes.h
++++ b/sdm/libs/dal/ltpo_modes.h
+@@ -31,8 +31,8 @@
+     if (!floor || normal_ == kNormal || disabled_ ||
+         strcmp(logical.name, modes[normal_].mode.name) != 0) return kNormal;
+     const Pair &pair = floor == 1 && one_.active != kNormal ? one_ : ten_;
++    if (pair.active == kNormal) return kNormal;
+     uint32_t index = idle && pair.idle != kNormal ? pair.idle : pair.active;
+-    if (index == kNormal) return kNormal;
+     const auto &target = modes[index].mode;
+     if (logical.clock != target.clock || logical.vrefresh != target.vrefresh ||
+         logical.hdisplay != target.hdisplay || logical.vdisplay != target.vdisplay ||
+@@ -49,8 +49,9 @@
+   bool Active() const { return applied_ != kNormal; }
+   void Commit() { applied_ = pending; }
+   void Reset() { applied_ = pending = kNormal; }
++  void Disable() { disabled_ = true; }
+   void Fail() {
+-    if (Changed() && pending != kNormal) disabled_ = true;
++    if (Changed()) Disable();
+   }
+ 
+   uint32_t pending = kNormal;
