@@ -1,0 +1,510 @@
+From: turbo-boo <59400127+turbo-boo@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 02:11:36 +0900
+Subject: [PATCH] display: Select DDIC idle timings without changing logical refresh
+
+Use matching panel timings on opted-in command displays. Keep media,
+secure content and power transitions on the requested normal mode.
+
+---
+diff --git a/sdm/include/core/layer_stack.h b/sdm/include/core/layer_stack.h
+--- a/sdm/include/core/layer_stack.h
++++ b/sdm/include/core/layer_stack.h
+@@ -430,6 +430,7 @@ struct LayerStackFlags {
+       uint32_t only_video_updating : 1;  //!< This flag indicates only video layers are updating
+ 
+       uint32_t fod_pressed_present : 1;
++      uint32_t buffers_latched : 1;
+     };
+ 
+     uint32_t flags = 0;               //!< For initialization purpose only.
+diff --git a/sdmclient/sdm_display.cpp b/sdmclient/sdm_display.cpp
+--- a/sdmclient/sdm_display.cpp
++++ b/sdmclient/sdm_display.cpp
+@@ -834,6 +834,7 @@ void SDMDisplay::BuildLayerStack() {
+ 
+     Layer *layer = sdm_layer->GetSDMLayer();
+     layer->flags = {}; // Reset earlier flags
++    layer_stack_.flags.buffers_latched |= sdm_layer->BufferLatched();
+     SDMCompositionType requested_composition = sdm_layer->GetClientRequestedCompositionType();
+ 
+     // Mark all layers to skip, when client target handle is NULL
+@@ -2038,6 +2039,7 @@ SDMDisplay::PostCommitLayerStack(shared_ptr<Fence> *out_retire_fence) {
+ 
+   for (auto sdm_layer : sdm_layer_stack_->layer_set_) {
+     sdm_layer->ResetGeometryChanges();
++    sdm_layer->ResetBufferFlip();
+     Layer *layer = sdm_layer->GetSDMLayer();
+     LayerBuffer *layer_buffer = &layer->input_buffer;
+     layer->request.flags = {};
+@@ -2045,6 +2047,7 @@ SDMDisplay::PostCommitLayerStack(shared_ptr<Fence> *out_retire_fence) {
+   }
+ 
+   layer_stack_.flags.geometry_changed = false;
++  layer_stack_.flags.buffers_latched = false;
+   sdm_layer_stack_->geometry_changes_ = GeometryChanges::kNone;
+   geometry_changes_ = GeometryChanges::kNone;
+ 
+diff --git a/sdm/include/private/hw_info_types.h b/sdm/include/private/hw_info_types.h
+index 48361ab..54865db 100644
+--- a/sdm/include/private/hw_info_types.h
++++ b/sdm/include/private/hw_info_types.h
+@@ -1055,6 +1055,9 @@ struct CommonStackInfo {
+   SprOverfetchLines spr_overfetch_lines = {};
+   uint64_t expected_present_time = 0;
+   uint32_t frame_interval = 0;
++  uint8_t ltpo_floor = 0;
++  bool ltpo_idle = false;
++  bool ltpo_can_idle = false;
+ };
+ 
+ struct LayerStackInfo {
+diff --git a/sdm/libs/core/display_builtin.cpp b/sdm/libs/core/display_builtin.cpp
+--- a/sdm/libs/core/display_builtin.cpp
++++ b/sdm/libs/core/display_builtin.cpp
+@@ -412,6 +412,10 @@ DisplayError DisplayBuiltIn::Init() {
+   value = 0;
+   DebugHandler::Get()->GetProperty(ENABLE_BRIGHTNESS_DRM_PROP, &value);
+   enable_brightness_drm_prop_ = (value == 1);
++  value = 0;
++  Debug::GetProperty(DISPLAY_PROP("ltpo_fps"), &value);
++  ltpo_enabled_ = value > 0 && client_ctx_.hw_panel_info.is_primary_panel &&
++                  client_ctx_.hw_panel_info.mode == kModeCommand;
+ 
+ #ifdef TRUSTED_VM
+   disable_cwb_idle_fallback_ = 1;
+@@ -1034,7 +1038,34 @@ DisplayError DisplayBuiltIn::SetupABCLayer() {
+   return kErrorNone;
+ }
+ 
++void DisplayBuiltIn::UpdateLtpoRequest(LayerStack *stack) {
++  if (!ltpo_enabled_) return;
++  auto &info = disp_layer_stack_->stack_info.common_info;
++  const auto &flags = stack->flags;
++  info.ltpo_floor = 0;
++  info.ltpo_idle = false;
++  info.ltpo_can_idle = false;
++  if (state_ != kStateOn || flags.video_present || flags.hdr_present || flags.fod_pressed_present ||
++      flags.secure_present || flags.single_buffered_layer_present || flags.front_buffer_layer_present ||
++      stack->force_refresh_rate || qsync_mode_ != kQSyncModeNone) return;
++
++  // A real frame can race the idle refresh; a conservative updating flag alone cannot rearm it.
++  if (flags.geometry_changed || flags.buffers_latched) ltpo_idle_requested_ = false;
++  bool idle = ltpo_idle_requested_ && !flags.animating;
++  for (const auto *layer : stack->layers) {
++    if (layer->composition == kCompositionGPUTarget) break;
++#ifdef UDFPS_ZPOS
++    if (layer->flags.fod_pressed) return;
++#endif
++    if (layer->layer_name.find("UdfpsControllerOverlay") != std::string::npos) return;
++    if (layer->flags.updating) idle = false;
++  }
++  info.ltpo_floor = ltpo_floor_.load();
++  info.ltpo_idle = idle;
++}
++
+ void DisplayBuiltIn::PreCommit(LayerStack *layer_stack) {
++  UpdateLtpoRequest(layer_stack);
+   uint32_t app_layer_count = disp_layer_stack_->stack_info.app_layer_count;
+ 
+   // Enabling auto refresh is async and needs to happen before commit ioctl
+@@ -1578,6 +1609,9 @@ DisplayError DisplayBuiltIn::PostCommit() {
+   HandleQsyncPostCommit();
+ 
+   handle_idle_timeout_ = false;
++  ltpo_idle_armed_ = !ltpo_idle_requested_ &&
++                     disp_layer_stack_->stack_info.common_info.ltpo_can_idle;
++  ltpo_idle_requested_ = false;
+ 
+   pending_commit_ = false;
+   lower_fps_ = false;
+@@ -1663,6 +1697,8 @@ DisplayError DisplayBuiltIn::SetDisplayState(DisplayState state, bool teardown,
+     return error;
+   }
+ 
++  ltpo_idle_requested_ = false;
++  ltpo_idle_armed_ = false;
+   if (secure_event_ == kTUITransitionEnd && state == kStateOff) {
+     error = SetPanelBrightness(cached_brightness_, true);
+     pending_brightness_ = false;
+@@ -1805,7 +1841,13 @@ DisplayError DisplayBuiltIn::SetPanelBrightness(float brightness, bool return_er
+     }
+ 
+     err = dpu_core_mux_->SetPanelBrightness(level);
+-    if (enable_brightness_drm_prop_) {
++    bool floor_changed = false;
++    if (ltpo_enabled_ && err == kErrorNone) {
++      // Keep the panel out of deep idle near minimum brightness.
++      uint8_t floor = brightness <= 0.0f ? 0 : (brightness < 0.05f ? 10 : 1);
++      floor_changed = ltpo_floor_.exchange(floor) != floor;
++    }
++    if (enable_brightness_drm_prop_ || floor_changed) {
+       event_handler_->Refresh();
+     }
+     if (err == kErrorNone) {
+@@ -2010,6 +2052,11 @@ void DisplayBuiltIn::IdlePowerCollapse() {
+     validated_ = false;
+     comp_manager_->ProcessIdlePowerCollapse(display_comp_ctx_);
+     event_handler_->HandleEvent(kIdleTimeout);
++    if (ltpo_idle_armed_ && !pending_commit_ && state_ == kStateOn) {
++      ltpo_idle_armed_ = false;
++      ltpo_idle_requested_ = true;
++      event_handler_->Refresh();
++    }
+     if (pending_cycles_for_poms_setup_ > 0) {
+       pending_cycles_for_poms_setup_ = 0;
+       avoid_vsync_enable_ = false;
+@@ -3014,6 +3061,7 @@ DisplayError DisplayBuiltIn::BuildLayerStackStats(LayerStack *layer_stack) {
+ 
+   disp_layer_stack_->stack = layer_stack;
+   stack_info.common_info.flags = layer_stack->flags;
++  UpdateLtpoRequest(layer_stack);
+   stack_info.common_info.blend_cs = layer_stack->blend_cs;
+   stack_info.wide_color_primaries.clear();
+   stack_info.enable_cac = enable_cac_;
+diff --git a/sdm/libs/core/display_builtin.h b/sdm/libs/core/display_builtin.h
+index e697a98..647d107 100644
+--- a/sdm/libs/core/display_builtin.h
++++ b/sdm/libs/core/display_builtin.h
+@@ -50,6 +50,7 @@
+ #include <private/vm_file_xfer_fact_intf_extn.h>
+ #include <sys/stat.h>
+ #include <sys/time.h>
++#include <atomic>
+ #include <string>
+ #include <vector>
+ 
+@@ -407,6 +408,11 @@ class DisplayBuiltIn : public DisplayBase,
+   QSyncMode active_qsync_mode_ = kQSyncModeNone;
+   std::shared_ptr<IPCIntf> ipc_intf_ = nullptr;
+   bool enhance_idle_time_ = false;
++  void UpdateLtpoRequest(LayerStack *stack);
++  std::atomic<uint8_t> ltpo_floor_{0};
++  bool ltpo_enabled_ = false;
++  bool ltpo_idle_requested_ = false;
++  bool ltpo_idle_armed_ = false;
+   int idle_time_ms_ = 0;
+   struct timespec idle_timer_start_;
+   std::shared_ptr<DemuraIntf> demura_ = nullptr;
+diff --git a/sdm/libs/dal/hw_device_drm.cpp b/sdm/libs/dal/hw_device_drm.cpp
+index 6353788..65a8a12 100644
+--- a/sdm/libs/dal/hw_device_drm.cpp
++++ b/sdm/libs/dal/hw_device_drm.cpp
+@@ -736,6 +736,18 @@ DisplayError HWDeviceDRM::Init() {
+   InitializeConfigs();
+   GetCWBCapabilities();
+   PopulateHWPanelInfo();
++  int ltpo_fps = 0;
++  if (connector_info_.is_primary && hw_panel_info_.mode == kModeCommand &&
++      Debug::GetProperty(DISPLAY_PROP("ltpo_fps"), &ltpo_fps) == kErrorNone && ltpo_fps > 0) {
++    auto blob = sde_drm::GetMiModeBlob(dev_fd_, token_.conn_id);
++    if (blob && blob->data) {
++      std::string_view data(static_cast<const char *>(blob->data), blob->length);
++      for (uint32_t i = 0; i < connector_info_.modes.size(); ++i) {
++        const auto &mode = connector_info_.modes[i].mode;
++        if (mode.vrefresh == UINT32(ltpo_fps)) ltpo_.Add(i, mode, data);
++      }
++    }
++  }
+   UpdateMixerAttributes();
+ 
+   // TODO(user): In future, remove has_qseed3 member, add version and pass version to constructor
+@@ -1464,7 +1476,7 @@ DisplayError HWDeviceDRM::PowerOff(bool teardown, SyncPoints *sync_points) {
+     drm_atomic_intf_->Perform(DRMOps::CONNECTOR_SET_BPP_MODE, token_.conn_id, bpp_mode_changed_);
+   }
+   drmModeModeInfo current_mode = connector_info_.modes[current_mode_index_].mode;
+-  if (!IsSeamlessTransition()) {
++  if (ltpo_.Active() || !IsSeamlessTransition()) {
+     drm_atomic_intf_->Perform(DRMOps::CRTC_SET_MODE, token_.crtc_id, &current_mode);
+   }
+   if (enable_brightness_drm_prop_ && cached_brightness_level_ != -1) {
+@@ -1516,6 +1528,7 @@ DisplayError HWDeviceDRM::PowerOff(bool teardown, SyncPoints *sync_points) {
+   pending_power_state_ = kPowerStateNone;
+ 
+   last_power_mode_ = DRMPowerMode::OFF;
++  ltpo_.Reset();
+ 
+   return kErrorNone;
+ }
+@@ -1564,6 +1577,7 @@ DisplayError HWDeviceDRM::Doze(const HWQosData &qos_data, SyncPoints *sync_point
+ 
+   pending_power_state_ = kPowerStateNone;
+   last_power_mode_ = DRMPowerMode::DOZE;
++  ltpo_.Reset();
+ 
+   return kErrorNone;
+ }
+@@ -1583,6 +1597,8 @@ DisplayError HWDeviceDRM::DozeSuspend(const HWQosData &qos_data, SyncPoints *syn
+ 
+   if (first_cycle_) {
+     drm_atomic_intf_->Perform(DRMOps::CONNECTOR_SET_CRTC, token_.conn_id, token_.crtc_id);
++  }
++  if (first_cycle_ || ltpo_.Active()) {
+     drmModeModeInfo current_mode = connector_info_.modes[current_mode_index_].mode;
+     drm_atomic_intf_->Perform(DRMOps::CRTC_SET_MODE, token_.crtc_id, &current_mode);
+   }
+@@ -1615,6 +1631,7 @@ DisplayError HWDeviceDRM::DozeSuspend(const HWQosData &qos_data, SyncPoints *syn
+   pending_power_state_ = kPowerStateNone;
+ 
+   last_power_mode_ = DRMPowerMode::DOZE_SUSPEND;
++  ltpo_.Reset();
+ 
+   return kErrorNone;
+ }
+@@ -2188,12 +2205,22 @@ void HWDeviceDRM::SetupAtomic(Fence::ScopedRef &scoped_ref, HWLayersInfo *hw_lay
+     }
+   }
+ 
+-  // Set CRTC mode, only if display config changes
+-  if (first_cycle_ || (!active_state_toggled && (vrefresh_ || update_mode_))) {
+-    drm_atomic_intf_->Perform(DRMOps::CRTC_SET_MODE, token_.crtc_id, &current_mode.mode);
++  // Only substitute the DDIC timing in the atomic request, never the logical config.
++  auto &stack = *hw_layers_info->common_info;
++  ltpo_.pending = LtpoModes::kNormal;
++  if (!first_cycle_ && last_power_mode_ == DRMPowerMode::ON && !active_state_toggled &&
++      pending_power_state_ == kPowerStateNone && tui_state_ == kTUIStateNone &&
++      hw_panel_info_.mode == kModeCommand && stack.hw_avr_info.mode == kQsyncNone) {
++    ltpo_.pending = ltpo_.Select(connector_info_.modes, current_mode.mode, stack.ltpo_floor,
++                                 stack.ltpo_idle);
++  }
++  if (first_cycle_ || (!active_state_toggled && (vrefresh_ || update_mode_ || ltpo_.Changed()))) {
++    auto &timing = ltpo_.pending == LtpoModes::kNormal ? current_mode.mode
++                                                       : connector_info_.modes[ltpo_.pending].mode;
++    drm_atomic_intf_->Perform(DRMOps::CRTC_SET_MODE, token_.crtc_id, &timing);
+     drm_atomic_intf_->Perform(DRMOps::CONNECTOR_SET_DSC_MODE, token_.conn_id,
+                               current_mode.curr_compression_mode);
+-    update_mode_ = false;
++    if (!validate) update_mode_ = false;
+   }
+ 
+   if (!validate && (hw_layers_info->common_info->set_idle_time_ms >= 0)) {
+@@ -2292,6 +2319,7 @@ DisplayError HWDeviceDRM::Validate(HWLayersInfo *hw_layers_info) {
+   if (ret) {
+     DLOGE("failed with error %d for %s", ret, device_name_);
+     DumpHWLayers(hw_layers_info);
++    ltpo_.Fail();
+     vrefresh_ = 0;
+     panel_mode_changed_ = 0;
+     seamless_mode_switch_ = false;
+@@ -2412,6 +2440,7 @@ DisplayError HWDeviceDRM::AtomicCommit(HWLayersInfo *hw_layers_info) {
+   if (ret) {
+     DLOGE("%s failed with error %d crtc %d", __FUNCTION__, ret, token_.crtc_id);
+     DumpHWLayers(hw_layers_info);
++    ltpo_.Fail();
+     vrefresh_ = 0;
+     panel_mode_changed_ = 0;
+     seamless_mode_switch_ = false;
+@@ -2419,6 +2448,8 @@ DisplayError HWDeviceDRM::AtomicCommit(HWLayersInfo *hw_layers_info) {
+     transfer_time_updated_ = 0;
+     return kErrorHardware;
+   }
++  ltpo_.Commit();
++  hw_layers_info->common_info->ltpo_can_idle = ltpo_.CanIdle(ltpo_.pending);
+ 
+   DLOGD_IF(kTagDriverConfig, "RELEASE fence: fd: %s", Fence::GetStr(release_fence).c_str());
+   DLOGD_IF(kTagDriverConfig, "RETIRE fence: fd: %s", Fence::GetStr(retire_fence).c_str());
+diff --git a/sdm/libs/dal/hw_device_drm.h b/sdm/libs/dal/hw_device_drm.h
+index 2fa5d84..6f87c0b 100644
+--- a/sdm/libs/dal/hw_device_drm.h
++++ b/sdm/libs/dal/hw_device_drm.h
+@@ -69,6 +69,7 @@
+ #include <utils/formats.h>
+ #include <private/hw_interface.h>
+ #include <drm_interface.h>
++#include "ltpo_modes.h"
+ #include <drm_master.h>
+ #include <errno.h>
+ #include <pthread.h>
+@@ -406,6 +407,7 @@ class HWDeviceDRM : public HWInterface {
+ 
+  private:
+   void GetCWBCapabilities();
++  LtpoModes ltpo_;
+ 
+   std::string interface_str_ = "DSI";
+   bool autorefresh_ = false;
+diff --git a/libdrmutils/mi_mode_info.h b/libdrmutils/mi_mode_info.h
+new file mode 100644
+index 0000000..6bbdf88
+--- /dev/null
++++ b/libdrmutils/mi_mode_info.h
+@@ -0,0 +1,106 @@
++/*
++ * SPDX-License-Identifier: BSD-3-Clause
++ *
++ * Helpers for the immutable "mi_mode_info" connector blob exposed by
++ * mi_sde_connector.c. The blob is a sequence of "key=value\n" lines, repeated
++ * once per DRM mode, starting with "mode_name=<drm mode name>".
++ */
++
++#ifndef MI_MODE_INFO_H_
++#define MI_MODE_INFO_H_
++
++#include <charconv>
++#include <cstdint>
++#include <cstring>
++#include <memory>
++#include <string_view>
++
++#include <xf86drmMode.h>
++
++namespace sde_drm {
++
++struct MiModeInfo {
++  uint32_t timing_refresh_rate;
++  uint32_t ddic_mode;
++  uint32_t sf_refresh_rate;
++  uint32_t ddic_min_refresh_rate;
++};
++
++inline bool ParseMiModeInfo(std::string_view blob, std::string_view name, MiModeInfo *out) {
++  *out = {};
++  MiModeInfo info = {};
++  unsigned fields = 0;
++  bool matched = false;
++  blob = blob.substr(0, blob.find('\0'));
++  while (!blob.empty()) {
++    auto line = blob.substr(0, blob.find('\n'));
++    blob.remove_prefix(line.size() + (line.size() < blob.size()));
++    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
++    const auto sep = line.find('=');
++    if (sep == line.npos) continue;
++    const auto key = line.substr(0, sep);
++    const auto value = line.substr(sep + 1);
++    if (key == "mode_name") {
++      if (matched) break;
++      matched = value == name;
++      continue;
++    }
++    if (!matched) continue;
++
++    unsigned bit;
++    uint32_t *field;
++    if (key == "timing_refresh_rate") {
++      bit = 1;
++      field = &info.timing_refresh_rate;
++    } else if (key == "ddic_mode") {
++      bit = 2;
++      field = &info.ddic_mode;
++    } else if (key == "sf_refresh_rate") {
++      bit = 4;
++      field = &info.sf_refresh_rate;
++    } else if (key == "ddic_min_refresh_rate") {
++      bit = 8;
++      field = &info.ddic_min_refresh_rate;
++    } else {
++      continue;
++    }
++    const char *end = value.data() + value.size();
++    auto result = std::from_chars(value.data(), end, *field);
++    if ((fields & bit) || result.ec != std::errc{} || result.ptr != end) return false;
++    fields |= bit;
++  }
++  if (fields != 15) return false;
++  *out = info;
++  return true;
++}
++
++using MiModeBlob = std::unique_ptr<drmModePropertyBlobRes, decltype(&drmModeFreePropertyBlob)>;
++
++inline MiModeBlob GetMiModeBlob(int fd, uint32_t connector_id) {
++  auto connector = drmModeObjectGetProperties(fd, connector_id, DRM_MODE_OBJECT_CONNECTOR);
++  if (!connector) return {nullptr, drmModeFreePropertyBlob};
++
++  drmModePropertyBlobRes *blob = nullptr;
++  for (uint32_t i = 0; i < connector->count_props; i++) {
++    drmModePropertyRes *property = drmModeGetProperty(fd, connector->props[i]);
++    if (!property)
++      continue;
++    const bool is_mi_mode_info = strcmp(property->name, "mi_mode_info") == 0 &&
++                                 (property->flags & DRM_MODE_PROP_BLOB) != 0;
++    drmModeFreeProperty(property);
++    if (!is_mi_mode_info)
++      continue;
++
++    const uint64_t blob_id = connector->prop_values[i];
++    if (blob_id <= UINT32_MAX)
++      blob = drmModeGetPropertyBlob(fd, static_cast<uint32_t>(blob_id));
++    break;
++  }
++
++  drmModeFreeObjectProperties(connector);
++  return {blob, drmModeFreePropertyBlob};
++}
++
++}  // namespace sde_drm
++
++#endif  // MI_MODE_INFO_H_
+diff --git a/sdm/libs/dal/ltpo_modes.h b/sdm/libs/dal/ltpo_modes.h
+new file mode 100644
+index 0000000..16a164d
+--- /dev/null
++++ b/sdm/libs/dal/ltpo_modes.h
+@@ -0,0 +1,68 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <mi_mode_info.h>
++
++namespace sdm {
++
++class LtpoModes {
++ public:
++  static constexpr uint32_t kNormal = UINT32_MAX;
++
++  void Add(uint32_t index, const drmModeModeInfo &mode, std::string_view blob) {
++    sde_drm::MiModeInfo info = {};
++    if (!sde_drm::ParseMiModeInfo(blob, mode.name, &info) ||
++        info.timing_refresh_rate != mode.vrefresh || info.sf_refresh_rate != mode.vrefresh) {
++      return;
++    }
++    if (info.ddic_mode == 0 && info.ddic_min_refresh_rate == mode.vrefresh) {
++      normal_ = index;
++      return;
++    }
++    if (info.ddic_min_refresh_rate != 1 && info.ddic_min_refresh_rate != 10) return;
++    Pair &pair = info.ddic_min_refresh_rate == 1 ? one_ : ten_;
++    if (info.ddic_mode == 1) pair.idle = index;
++    if (info.ddic_mode == 2) pair.active = index;
++  }
++
++  template <typename Modes>
++  uint32_t Select(const Modes &modes, const drmModeModeInfo &logical, uint8_t floor,
++                  bool idle) const {
++    if (!floor || normal_ == kNormal || disabled_ ||
++        strcmp(logical.name, modes[normal_].mode.name) != 0) return kNormal;
++    const Pair &pair = floor == 1 && one_.active != kNormal ? one_ : ten_;
++    uint32_t index = idle && pair.idle != kNormal ? pair.idle : pair.active;
++    if (index == kNormal) return kNormal;
++    const auto &target = modes[index].mode;
++    if (logical.clock != target.clock || logical.vrefresh != target.vrefresh ||
++        logical.hdisplay != target.hdisplay || logical.vdisplay != target.vdisplay ||
++        logical.htotal != target.htotal || logical.vtotal != target.vtotal) return kNormal;
++    return index;
++  }
++
++  bool CanIdle(uint32_t index) const {
++    return index != kNormal && ((index == one_.active && one_.idle != kNormal) ||
++                               (index == ten_.active && ten_.idle != kNormal));
++  }
++
++  bool Changed() const { return pending != applied_; }
++  bool Active() const { return applied_ != kNormal; }
++  void Commit() { applied_ = pending; }
++  void Reset() { applied_ = pending = kNormal; }
++  void Fail() {
++    if (Changed() && pending != kNormal) disabled_ = true;
++  }
++
++  uint32_t pending = kNormal;
++
++ private:
++  struct Pair {
++    uint32_t active = kNormal;
++    uint32_t idle = kNormal;
++  } one_, ten_;
++  uint32_t normal_ = kNormal;
++  uint32_t applied_ = kNormal;
++  bool disabled_ = false;
++};
++
++}  // namespace sdm
