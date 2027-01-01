@@ -67,6 +67,46 @@ public final class RefreshUtils {
         mContext = context;
         mSharedPrefs = PreferenceManager.getDefaultSharedPreferences(context);
         mProfiles = profiles(mSharedPrefs);
+        migrateOverride();
+    }
+
+    // Older versions saved the replaced rates but not the applied ones.
+    private void migrateOverride() {
+        if (!mSharedPrefs.getBoolean(REFRESH_OVERRIDE_ACTIVE, false)
+                || mSharedPrefs.contains(REFRESH_APPLIED_MAX)) {
+            return;
+        }
+        Rates current = readRates();
+        if (current == null) return;
+        float max = current.max.value;
+        // Those versions wrote both rows, so an unset one was reset since.
+        if (current.max.id >= 0 && current.min.id >= 0 && isProfileRate(max)
+                && current.min.value
+                        == Math.min(mSharedPrefs.getFloat(REFRESH_DEFAULT_MIN, 0f), max)) {
+            putApplied(mSharedPrefs.edit(), current).apply();
+        } else {
+            endOverride();
+        }
+    }
+
+    private boolean isProfileRate(float max) {
+        for (String packageName : mProfiles.getPackages()) {
+            boolean matches = switch (mProfiles.getState(packageName)) {
+                case STATE_STANDARD -> max == REFRESH_STATE_STANDARD;
+                case STATE_EXTREME -> max == REFRESH_STATE_EXTREME;
+                default -> max == REFRESH_STATE_LAND || max == REFRESH_STATE_EXTREME;
+            };
+            if (matches) return true;
+        }
+        return false;
+    }
+
+    private static SharedPreferences.Editor putApplied(SharedPreferences.Editor editor,
+            Rates applied) {
+        return editor.putFloat(REFRESH_APPLIED_MAX, applied.max.value)
+                .putFloat(REFRESH_APPLIED_MIN, applied.min.value)
+                .putLong(REFRESH_MAX_ID, applied.max.id)
+                .putLong(REFRESH_MIN_ID, applied.min.id);
     }
 
     private static AppProfiles profiles(SharedPreferences prefs) {
@@ -162,12 +202,7 @@ public final class RefreshUtils {
             editor.putFloat(REFRESH_DEFAULT_MAX, current.max.value)
                     .putFloat(REFRESH_DEFAULT_MIN, current.min.value);
         }
-        editor.putBoolean(REFRESH_OVERRIDE_ACTIVE, true)
-                .putFloat(REFRESH_APPLIED_MAX, applied.max.value)
-                .putFloat(REFRESH_APPLIED_MIN, applied.min.value)
-                .putLong(REFRESH_MAX_ID, applied.max.id)
-                .putLong(REFRESH_MIN_ID, applied.min.id)
-                .apply();
+        putApplied(editor.putBoolean(REFRESH_OVERRIDE_ACTIVE, true), applied).apply();
     }
 
     private record Rate(long id, float value) {}
