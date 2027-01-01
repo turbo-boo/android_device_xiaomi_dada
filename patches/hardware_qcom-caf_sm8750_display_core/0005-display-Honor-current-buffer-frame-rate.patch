@@ -1,0 +1,60 @@
+From: turbo-boo <59400127+turbo-boo@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:05:30 +0900
+Subject: [PATCH] display: Honor the current buffer frame rate
+
+---
+diff --git a/sdmclient/sdm_layers.cpp b/sdmclient/sdm_layers.cpp
+index fd57fe5..8176287 100644
+--- a/sdmclient/sdm_layers.cpp
++++ b/sdmclient/sdm_layers.cpp
+@@ -713,12 +713,10 @@ DisplayError SDMLayer::SetMetaData(const SnapHandle *handle, Layer *layer) {
+   name_ = name;
+ 
+   float fps = 0;
+-  uint32_t frame_rate = layer->frame_rate;
+-  if (GetMetadata(handle, MetadataType::REFRESH_RATE, &fps, snapmapper_) ==
+-      Error::NONE) {
+-    frame_rate = (fps != 0) ? RoundToStandardFPS(fps) : layer->frame_rate;
+-    has_metadata_refresh_rate_ = true;
+-  }
++  const bool has_frame_rate =
++      GetMetadata(handle, MetadataType::REFRESH_RATE, &fps, snapmapper_) == Error::NONE &&
++      fps >= 1.0f && fps < static_cast<float>(UINT32_MAX);
++  const uint32_t frame_rate = has_frame_rate ? RoundToStandardFPS(fps) : layer->frame_rate;
+ 
+   int32_t interlaced = 0;
+   snapmapper_->GetMetadata(*handle, MetadataType::PP_PARAM_INTERLACED, &interlaced);
+@@ -737,8 +735,10 @@ DisplayError SDMLayer::SetMetaData(const SnapHandle *handle, Layer *layer) {
+   }
+ 
+   if ((interlace != layer_buffer->flags.interlace) ||
++      (has_frame_rate != has_metadata_refresh_rate_) ||
+       (frame_rate != layer->frame_rate)) {
+     // Layer buffer metadata has changed.
++    has_metadata_refresh_rate_ = has_frame_rate;
+     layer->frame_rate = frame_rate;
+     layer_buffer->flags.interlace = interlace;
+     layer_->update_mask.set(kMetadataUpdate);
+@@ -972,15 +972,13 @@ void SDMLayer::ValidateAndSetCSC(const SnapHandle *handle) {
+ }
+ 
+ uint32_t SDMLayer::RoundToStandardFPS(float fps) {
+-  static const int32_t standard_fps[4] = {24, 30, 48, 60};
+-  int32_t frame_rate = (uint32_t)(fps);
+-
+-  int count = INT(sizeof(standard_fps) / sizeof(standard_fps[0]));
+-  for (int i = 0; i < count; i++) {
+-    if ((standard_fps[i] - frame_rate) < 2) {
+-      // Most likely used for video, the fps can fluctuate
+-      // Ex: b/w 29 and 30 for 30 fps clip
+-      return standard_fps[i];
++  static constexpr uint32_t standard_fps[] = {24, 30, 48, 60};
++  const uint32_t frame_rate = static_cast<uint32_t>(fps);
++
++  for (uint32_t rate : standard_fps) {
++    // Accept fractional rates just below a standard rate, e.g. 29.97.
++    if (frame_rate == rate || frame_rate == rate - 1) {
++      return rate;
+     }
+   }
+ 
